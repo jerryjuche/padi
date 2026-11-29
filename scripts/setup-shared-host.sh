@@ -50,7 +50,7 @@ printf '  3. export DOCKER_HOST=unix:///run/user/%s/docker.sock\n' "$uid"
 printf '  4. docker build -f deploy/session/Dockerfile -t sandbox-agent-session:latest .\n'
 printf '  5. write deploy/.env (chmod 600) with DATABASE_URL, TELEGRAM_BOT_TOKEN,\n'
 printf '     TELEGRAM_OWNER_ID, ROUTER_TOKEN and your model provider key\n'
-printf '  6. export PADI_UID=%s PADI_GID=%s\n' "$uid" "$gid"
+printf '  6. export PADI_UID=0 PADI_GID=0   # uid 0 IS %s inside the rootless namespace\n' "$padi_user"
 printf '     export DOCKER_SOCK=/run/user/%s/docker.sock\n' "$uid"
 printf '     docker compose -f deploy/docker-compose.yml up -d router egress-proxy gateway\n'
 printf '     (never start the caddy service here: ports 80/443 belong to the other app)\n'

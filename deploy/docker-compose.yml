@@ -62,9 +62,11 @@ services:
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_INSTALLATION_ID: ${GITHUB_APP_INSTALLATION_ID:-${GITHUB_INSTALLATION_ID:-}}
       GITHUB_APP_PRIVATE_KEY_PATH: /srv/agent/secrets/github-app.pem
-    # Shared-host / rootless deployments: set PADI_UID/PADI_GID to the owner of
-    # the rootless Docker socket so the gateway can both reach the daemon and
-    # write /srv/agent. Default keeps the image's nonroot user.
+    # Shared-host / rootless deployments: the rootless daemon maps container
+    # uid 0 to the padi host user, so PADI_UID/PADI_GID must be 0:0 to reach
+    # /run/user/<uid>/docker.sock and write /srv/agent. A non-zero value here
+    # fails with "dial unix ...: permission denied". Default keeps the image's
+    # nonroot user for rootful deployments.
     user: "${PADI_UID:-65532}:${PADI_GID:-65532}"
     volumes:
       - ../config/gateway.yaml:/etc/padi/gateway.yaml:ro
