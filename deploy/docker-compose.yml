@@ -86,9 +86,9 @@ services:
   # a host where another app already owns ports 80/443.
   caddy:
     image: caddy:2-alpine
-    ports:
-      - "80:80"
-      - "443:443"
+    # Host ports are intentionally NOT published: the host's systemd Caddy
+    # already owns 80/443, so a bare `docker compose up -d` must not collide
+    # with it. Attach this service to the host network only when it owns TLS.
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     networks:

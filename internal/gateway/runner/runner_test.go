@@ -198,8 +198,15 @@ func TestStartVerifyUsesFreshHardenedContainer(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(host["Binds"]), "/srv/agent/verify/task-0002:/workspace:ro") {
 		t.Fatalf("verify bind is not read-only: %v", host["Binds"])
 	}
-	if host["ReadonlyRootfs"] != true || host["PublishAllPorts"] != false {
+	if host["ReadonlyRootfs"] != true {
 		t.Fatalf("verify container not isolated: %+v", host)
+	}
+	// PublishAllPorts is never sent: it would bind 0.0.0.0 on a shared host.
+	if _, ok := host["PublishAllPorts"]; ok {
+		t.Fatalf("verify container must not publish all ports: %+v", host)
+	}
+	if _, ok := host["PortBindings"]; ok {
+		t.Fatalf("verify container must not bind host ports: %+v", host)
 	}
 }
 

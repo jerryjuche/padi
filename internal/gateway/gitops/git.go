@@ -270,6 +270,31 @@ func (g *Git) BaseSHA(ctx context.Context, repo string) (string, error) {
 	return sha, nil
 }
 
+// defaultBranchPattern accepts a real branch name and rejects anything that
+// could be read as an option, a refspec separator or a traversal fragment.
+var defaultBranchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`)
+
+// DefaultBranch reads a repository's real default branch from its bare cache
+// HEAD. It never guesses: a detached HEAD or a missing cache is an error, so
+// every caller keeps its own explicit fallback.
+func (g *Git) DefaultBranch(ctx context.Context, repo string) (string, error) {
+	if g == nil {
+		return "", errors.New("gitops: no git client for default branch")
+	}
+	if !validRepo(repo) {
+		return "", fmt.Errorf("%w: %q", ErrForbiddenRepo, repo)
+	}
+	out, err := Run(ctx, g.CacheDir, nil, "-C", g.cachePath(repo), "symbolic-ref", "--short", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("gitops: default branch: %w", err)
+	}
+	branch := strings.TrimSpace(string(out))
+	if !defaultBranchPattern.MatchString(branch) || strings.Contains(branch, "..") {
+		return "", fmt.Errorf("gitops: invalid default branch %q", branch)
+	}
+	return branch, nil
+}
+
 // BranchName builds the single per-task branch pattern allowed by spec.
 func BranchName(repo, taskID string) string {
 	slug := strings.ToLower(strings.NewReplacer("/", "-", ".", "-", "_", "-").Replace(repo))
@@ -317,13 +342,9 @@ func (g *Git) CloneForTask(ctx context.Context, repo, taskID string) (string, st
 		return "", "", err
 	}
 
-	headOut, err := Run(ctx, g.CacheDir, nil, "-C", cache, "symbolic-ref", "--short", "HEAD")
+	defaultBranch, err := g.DefaultBranch(ctx, repo)
 	if err != nil {
 		return "", "", err
-	}
-	defaultBranch := strings.TrimSpace(string(headOut))
-	if defaultBranch == "" || strings.ContainsAny(defaultBranch, "\r\n") {
-		return "", "", fmt.Errorf("gitops: invalid default branch %q", defaultBranch)
 	}
 
 	cloneArgs := append(localArgs(cache), "clone", "--no-hardlinks", "--quiet",

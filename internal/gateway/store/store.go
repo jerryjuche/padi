@@ -278,6 +278,41 @@ func (p *PG) EnsureRepo(ctx context.Context, fullName, defaultBranch string) err
 	return nil
 }
 
+// GetRepoDefaultBranch returns the default branch recorded for a repo. A repo
+// registered before its cache existed may still say "main"; callers verify
+// against the bare cache and correct it with SetRepoDefaultBranch.
+func (p *PG) GetRepoDefaultBranch(ctx context.Context, fullName string) (string, error) {
+	if p == nil || p.pool == nil {
+		return "", errors.New("store: nil pool")
+	}
+	var branch string
+	err := p.pool.QueryRow(ctx,
+		`select coalesce(default_branch, '') from agent.repos where full_name=$1`, fullName).Scan(&branch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: repo default branch: %w", err)
+	}
+	return branch, nil
+}
+
+// SetRepoDefaultBranch records a corrected default branch for a known repo.
+func (p *PG) SetRepoDefaultBranch(ctx context.Context, fullName, branch string) error {
+	if p == nil || p.pool == nil {
+		return errors.New("store: nil pool")
+	}
+	if strings.TrimSpace(fullName) == "" || strings.TrimSpace(branch) == "" {
+		return errors.New("store: empty repo or branch")
+	}
+	_, err := p.pool.Exec(ctx,
+		`update agent.repos set default_branch=$2 where full_name=$1`, fullName, branch)
+	if err != nil {
+		return fmt.Errorf("store: set repo default branch: %w", err)
+	}
+	return nil
+}
+
 func (p *PG) CreateTask(ctx context.Context, in NewTask) (Task, error) {
 	if in.IdempotencyKey == "" {
 		return Task{}, ErrIDakeyEmpty

@@ -83,13 +83,9 @@ func (g *Git) refuseDefaultBranch(ctx context.Context, repo, branch string) erro
 	if !st.IsDir() {
 		return fmt.Errorf("gitops: cache %q is not a directory", cache)
 	}
-	out, err := Run(ctx, g.CacheDir, nil, "-C", cache, "symbolic-ref", "--short", "HEAD")
+	def, err := g.DefaultBranch(ctx, repo)
 	if err != nil {
 		return fmt.Errorf("gitops: cache default branch: %w", err)
-	}
-	def := strings.TrimSpace(string(out))
-	if def == "" || strings.ContainsAny(def, "\r\n") {
-		return fmt.Errorf("gitops: invalid default branch %q", def)
 	}
 	if def == branch {
 		return fmt.Errorf("%w: %q is the default branch", ErrForbiddenBranch, branch)

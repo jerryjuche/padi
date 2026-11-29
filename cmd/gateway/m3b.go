@@ -409,10 +409,13 @@ func (a *application) publishTask(ctx context.Context, chat *chatSession, sessio
 	if err != nil {
 		return err
 	}
-	base, err := a.git.BaseSHA(ctx, repo)
+	baseSHA, err := a.git.BaseSHA(ctx, repo)
 	if err != nil {
 		return fmt.Errorf("base sha: %w", err)
 	}
+	// The PR base follows the repository, not a literal: a master-default repo
+	// must never be asked for a "main" base.
+	base := resolveBaseBranch(ctx, a.db, a.git, repo)
 	// Use the contract the owner already approved. Re-drafting here could
 	// silently widen scope after the approval card was accepted.
 	c, err := a.db.LoadTaskContract(ctx, task.ID)
@@ -438,7 +441,7 @@ func (a *application) publishTask(ctx context.Context, chat *chatSession, sessio
 	}
 	input := pipeline.Input{
 		TaskID: task.ID, SessionID: session.ID, ChatID: chatID,
-		Repo: repo, Branch: branch, Base: "main", BaseSHA: base,
+		Repo: repo, Branch: branch, Base: base, BaseSHA: baseSHA,
 		BundlePath:  bundlePath,
 		VerifyDir:   filepath.Join(a.cfg.Git.VerifyDir, task.ID.String()),
 		ContainerID: chat.handle.ID,
@@ -473,6 +476,40 @@ func (a *application) publishTask(ctx context.Context, chat *chatSession, sessio
 		"verdict": proposal.Verdict.Verdict, "risk": string(proposal.RiskLevel),
 	})
 	return nil
+}
+
+// repoBranchStore is the slice of the store that remembers a repo's default
+// branch. Keeping it an interface lets the resolution order be tested without
+// a Postgres pool.
+type repoBranchStore interface {
+	GetRepoDefaultBranch(ctx context.Context, fullName string) (string, error)
+	SetRepoDefaultBranch(ctx context.Context, fullName, branch string) error
+}
+
+// defaultBranchReader is the cache-side half of the lookup. gitops.Git
+// satisfies it; tests supply a fake instead of a bare cache.
+type defaultBranchReader interface {
+	DefaultBranch(ctx context.Context, repo string) (string, error)
+}
+
+// resolveBaseBranch picks the pull-request base: the recorded repo default,
+// then the bare cache HEAD, then "main" for a repo with no cache yet. A
+// detected branch is written back so the next PR needs no detection.
+func resolveBaseBranch(ctx context.Context, st repoBranchStore, git defaultBranchReader, repo string) string {
+	if st != nil {
+		if branch, err := st.GetRepoDefaultBranch(ctx, repo); err == nil && branch != "" {
+			return branch
+		}
+	}
+	if git != nil {
+		if branch, err := git.DefaultBranch(ctx, repo); err == nil && branch != "" {
+			if st != nil {
+				_ = st.SetRepoDefaultBranch(ctx, repo, branch)
+			}
+			return branch
+		}
+	}
+	return "main"
 }
 
 func (a *application) dbTaskBranch(ctx context.Context, task store.Task, repo string) (string, error) {

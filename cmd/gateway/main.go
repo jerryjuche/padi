@@ -185,6 +185,7 @@ func run() error {
 		pending:          make(map[int64]string),
 		modes:            make(map[int64]string),
 		chats:            make(map[int64]*chatSession),
+		sessions:         newSessionLimiter(cfg.Sessions.MaxSessions),
 		actions:          make(map[string]time.Time),
 		resumes:          make(map[uuid.UUID]resumeTask),
 		proposals:        make(map[uuid.UUID]pipeline.Proposal),
@@ -257,6 +258,9 @@ type chatSession struct {
 	lastTask  taskRecord
 	proposal  *proposalRecord
 	live      *telegram.LiveTrace
+	// release returns the global session slot once this chat's container is
+	// gone. It is nil while the chat holds no slot.
+	release func()
 }
 
 func (c *chatSession) begin() bool {
@@ -452,6 +456,10 @@ type application struct {
 	pending map[int64]string
 	modes   map[int64]string
 	chats   map[int64]*chatSession
+
+	// sessions is the global max_sessions budget (CONTRACT.md Rule 7): at most
+	// one session container alive across every chat and topic in the process.
+	sessions *sessionLimiter
 
 	// direct holds router-only conversation memory for chats without a
 	// workspace task. Workspace tasks keep their own OpenCode session.
@@ -802,7 +810,14 @@ func (a *application) closeChat(chatID int64) {
 func (a *application) stopChat(chat *chatSession) {
 	chat.mu.Lock()
 	handle := chat.handle
+	release := chat.release
+	chat.release = nil
 	chat.mu.Unlock()
+	// The slot is returned whether the container was already gone or is being
+	// removed now; otherwise a stopped chat would leak the global budget.
+	if release != nil {
+		defer release()
+	}
 	if handle.ID == "" {
 		return
 	}
@@ -1503,7 +1518,16 @@ func (a *application) startTask(ctx context.Context, chatID int64, c command, ke
 	// never run inside a different repository's idle container and at most one
 	// session container stays active.
 	chat = a.prepareWorkspace(chatID, chat, c.repo, fresh)
-	if err := a.db.EnsureRepo(ctx, c.repo, "main"); err != nil {
+	// Record the repository's real default branch. The cache may not exist yet,
+	// in which case the row stays at "main" and publishTask corrects it from
+	// the cache before opening the PR.
+	defaultBranch := "main"
+	if a.git != nil {
+		if detected, err := a.git.DefaultBranch(ctx, c.repo); err == nil && detected != "" {
+			defaultBranch = detected
+		}
+	}
+	if err := a.db.EnsureRepo(ctx, c.repo, defaultBranch); err != nil {
 		return a.reportError(ctx, chatID, err)
 	}
 
@@ -1597,20 +1621,31 @@ func (a *application) startTask(ctx context.Context, chatID int64, c command, ke
 		}
 		a.event(taskCtx, session.ID, &task.ID, "status", map[string]string{"state": "PREPARING", "branch": branch})
 		live.SetPhase("sandbox", "Starting sandbox")
+		// CONTRACT.md Rule 7: one session container across the whole gateway.
+		// An idle container owned by another chat is closed here, so a new task
+		// never stacks a second sandbox on the 2-vCPU VM.
+		releaseSession, err := a.reserveSession(chatID)
+		if err != nil {
+			a.fail(taskCtx, session, task, chatID, fmt.Errorf("session limit: %w", err))
+			return nil
+		}
 		handle, err := a.runner.Start(taskCtx, task.ID.String(), workDir)
 		if err != nil {
+			releaseSession()
 			a.fail(taskCtx, session, task, chatID, fmt.Errorf("start container: %w", err))
 			return nil
 		}
 		oc := &opencode.Client{BaseURL: handle.Address, Password: handle.Password}
 		if err := runner.WaitHealthy(taskCtx, oc.Healthy, 60*time.Second); err != nil {
 			a.runner.Stop(context.Background(), handle.ID)
+			releaseSession()
 			a.fail(taskCtx, session, task, chatID, fmt.Errorf("open code health: %w", err))
 			return nil
 		}
 		ocSession, err := oc.CreateSession(taskCtx)
 		if err != nil {
 			a.runner.Stop(context.Background(), handle.ID)
+			releaseSession()
 			a.fail(taskCtx, session, task, chatID, fmt.Errorf("create agent session: %w", err))
 			return nil
 		}
@@ -1618,7 +1653,7 @@ func (a *application) startTask(ctx context.Context, chatID int64, c command, ke
 			repo: c.repo, mode: mode, session: session, handle: handle,
 			oc: oc, ocSession: ocSession, lastUsed: time.Now(), busy: true,
 			state: "running", lastTask: taskRecord{ID: task.ID.String(), Prompt: c.prompt, Outcome: "running"},
-			live: live,
+			live: live, release: releaseSession,
 		}
 		task.Branch = branch
 		if err := a.db.SetTaskBranch(taskCtx, task.ID, branch); err != nil {

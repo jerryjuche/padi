@@ -106,7 +106,9 @@ func (r *Runner) Start(ctx context.Context, taskID, workDir string) (Handle, err
 			"padi_task_id":  taskID,
 			"padi_role":     "session",
 		},
-		PublishPorts: true,
+		// Zero host ports: the gateway dials the container IP on the session
+		// network. Publishing would bind 0.0.0.0 on a shared host.
+		PublishPorts: false,
 	})
 	id, err := r.Docker.Create(ctx, spec)
 	if err != nil {

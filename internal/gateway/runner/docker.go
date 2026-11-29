@@ -118,7 +118,9 @@ type ContainerSpec struct {
 	User           string
 	Entrypoint     []string
 	Cmd            []string
-	PublishPorts   bool
+	// PublishPorts requests a loopback-only host binding. Zero-value false
+	// means no host port at all, which is what every session uses.
+	PublishPorts bool
 }
 
 func (s ContainerSpec) body() map[string]any {
@@ -127,12 +129,19 @@ func (s ContainerSpec) body() map[string]any {
 		port = "4096/tcp"
 	}
 	host := map[string]any{
-		"Binds":           s.Binds,
-		"NetworkMode":     s.Network,
-		"Memory":          int64(s.MemoryMB) * 1024 * 1024,
-		"NanoCpus":        int64(s.CPUs * 1e9),
-		"PidsLimit":       s.Pids,
-		"PublishAllPorts": s.PublishPorts,
+		"Binds":       s.Binds,
+		"NetworkMode": s.Network,
+		"Memory":      int64(s.MemoryMB) * 1024 * 1024,
+		"NanoCpus":    int64(s.CPUs * 1e9),
+		"PidsLimit":   s.Pids,
+	}
+	// PublishAllPorts is never emitted: it binds 0.0.0.0 on a shared host. A
+	// caller that explicitly needs a host port gets a loopback-only binding,
+	// and the session container asks for none at all.
+	if s.PublishPorts {
+		host["PortBindings"] = map[string]any{
+			port: []map[string]string{{"HostIp": "127.0.0.1", "HostPort": ""}},
+		}
 	}
 	if s.Runtime != "" {
 		host["Runtime"] = s.Runtime
