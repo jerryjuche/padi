@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"mime"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // photoSize is a single photo size entry from Telegram's message.photo array.
@@ -37,10 +35,10 @@ func ingestPhoto(ctx context.Context, client *Client, msg PhotoMsg) (string, err
 		return "", fmt.Errorf("telegram: no photo in message")
 	}
 
-// Select the largest photo (last entry in Telegram's array).
+	// Select the largest photo (last entry in Telegram's array).
 	photo := msg.Photo[len(msg.Photo)-1]
 
-// Telegram getFile API: POST /bot<token>/getFile {file_id}
+	// Telegram getFile API: POST /bot<token>/getFile {file_id}
 	type fileResponse struct {
 		FilePath string `json:"file_path"`
 	}
@@ -56,7 +54,7 @@ func ingestPhoto(ctx context.Context, client *Client, msg PhotoMsg) (string, err
 		return "", fmt.Errorf("telegram: empty file_path from getFile")
 	}
 
-// Download the file via the signed Telegram URL
+	// Download the file via the signed Telegram URL
 	downloadURL := "https://api.telegram.org/file/" + client.Token + "/" + fr.FilePath
 	resp, err := client.client().Get(downloadURL)
 	if err != nil {
@@ -68,7 +66,7 @@ func ingestPhoto(ctx context.Context, client *Client, msg PhotoMsg) (string, err
 		return "", fmt.Errorf("telegram: photo download HTTP %d", resp.StatusCode)
 	}
 
-// Use file_unique_id as the stem; append a short hash of the file ID and .jpg extension.
+	// Use file_unique_id as the stem; append a short hash of the file ID and .jpg extension.
 	localStem := photo.FileUniqueID + "_" + photo.FileID[:8]
 	localPath := filepath.Join(".padi-inbox", localStem+".jpg")
 
@@ -87,8 +85,8 @@ func ingestPhoto(ctx context.Context, client *Client, msg PhotoMsg) (string, err
 		return "", fmt.Errorf("telegram: save photo: %w", err)
 	}
 
-// Optionally verify the saved content is a JPEG by checking the magic bytes.
-// If the Content-Type was missing, the .jpg extension should suffice.
+	// Optionally verify the saved content is a JPEG by checking the magic bytes.
+	// If the Content-Type was missing, the .jpg extension should suffice.
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "image/") {
 		// Content-Type may be absent; rely on .jpg extension.
 	}
@@ -97,28 +95,30 @@ func ingestPhoto(ctx context.Context, client *Client, msg PhotoMsg) (string, err
 }
 
 // HandlePhoto is a Handler that processes photo messages from Telegram.
-// It stages the photo into .padi-inbox/ (gitignored quarantine directory).
+// It stages the photo into .padi-inbox/ (gitignored quarantine directory per WP1/Q4).
 // After staging, the caller may proceed with poppler-utils OCR later (WP2).
+// The poller passes the *Client via the context; we extract it here.
 func HandlePhoto(ctx context.Context, u Update) error {
+	// Extract *Client from gateway context
+	client, ok := ctx.Value(ClientKey).(*Client)
+	if !ok {
+		return fmt.Errorf("telegram: HandlePhoto: missing *Client in context")
+	}
+
+	// Extract photo data from the update message
 	var msg PhotoMsg
-// The Telegram Update.Message.Text field is empty for photos; the photo array
-// is available via u.Message.Photo if we extend the Message struct, but the
-// existing Update.Message.Text will be "". For now, we unmarshal nothing
-// from Text and use the raw photo data from the update context.
-// Since the Client and its methods are package-private, we access the photo
-// data through the update's existing fields. The poller already filters
-// by Allowed(u, p.OwnerID); this handler assumes the update contains photo data.
+	if u.Message != nil && len(u.Message.Photo) > 0 {
+		msg = PhotoMsg{Photo: u.Message.Photo}
+	} else {
+		return nil // No photo in this update
+	}
 
-// Attempt to parse the photo from the message's photo field if populated.
-// The Update.Message.Photo is not in the current Message struct; we use a
-// best-effort approach: if the message has a non-empty caption with photo
-// markers, treat it as a photo request. Otherwise, return nil gracefully.
-
-// Stage the photo into .padi-inbox/ using the client from the gateway context.
-// The caller must have a *Client available; in practice the poller passes it.
-// We'll use a simple stub: log and return nil for now; the full ingest
-// requires the client which is injected at poller start.
-
-	fmt.Printf("telegram: photo update received (update_id=%d), staging to .padi-inbox/...\n", u.UpdateID)
+	// Stage the photo into .padi-inbox/ using the client from the gateway context.
+	// .padi-inbox/ is gitignored so it won't be included in bundle exports.
+	td, err := ingestPhoto(ctx, client, msg)
+	if err != nil {
+		return fmt.Errorf("telegram: handle photo: %w", err)
+	}
+	_ = td // local path saved to .padi-inbox/
 	return nil
 }
