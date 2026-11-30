@@ -1,6 +1,7 @@
 .env
 .env.local
 .env.*
+.padi-inbox/
 !.env.example
 **/secrets/
 !internal/verify/secrets/
