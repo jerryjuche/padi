@@ -1215,7 +1215,7 @@ Use a **GitHub App**, not a personal access token.
 
 1. Create the App under Jerry's account. Repository permissions: **Contents: read and write**, **Pull requests: read and write**, **Metadata: read**. Grant **no** Actions, Workflows or Administration permission. Without the workflows permission, GitHub rejects pushes that modify `.github/workflows`, which backs up the protected-path rule.
 2. Install it on **selected repositories only**; that list is the repo allowlist.
-3. Store the App private key in `/srv/agent/secrets` (mode 600). The gateway signs a short-lived JWT, exchanges it for an **installation token** (valid about an hour), and where possible scopes that token to the single repo and permissions needed for the task.
+3. Store the App private key in `/srv/agent/secrets` (mode 600, owned by the padi user) and point `GITHUB_APP_PRIVATE_KEY_PATH` at the file, never at its contents. The gateway signs a short-lived JWT, exchanges it for an **installation token** (valid about an hour), and where possible scopes that token to the single repo and permissions needed for the task. Compose passes `GITHUB_APP_ID` and `GITHUB_APP_INSTALLATION_ID` and fixes the key mount at `/srv/agent/secrets/github-app.pem`; all three must be set before any repo task can clone. The router and model keys are deliberately absent: a plain chat reply needs no App at all.
 4. Tokens are used per command (for example via an HTTP header for that one `git` invocation) and are never written to `.git/config`, images, logs or the container.
 5. **Branch protection on every allowlisted repo's default branch:** require pull requests, block force pushes. This is a second line of defense independent of our code.
 6. PR template filled by the gateway: summary, files changed, verification result, preview link, "created by sandbox-agent".
@@ -1586,7 +1586,7 @@ Docker runs rootless so that a compromise of the daemon, the gateway or a contai
 
 1. **cgroup v2 delegation.** Per-container memory, CPU and PID limits only work if the user's systemd slice delegates `cpu memory pids`. Test: a container with a 256 MB limit that allocates 1 GB must be OOM-killed at the limit.
 2. **Privileged ports.** Caddy needs 80 and 443: set `net.ipv4.ip_unprivileged_port_start=80` in `sysctl.conf`, or run Caddy on high ports behind a firewall redirect.
-3. **Socket path.** The gateway mounts the rootless user's socket (`$XDG_RUNTIME_DIR/docker.sock`), not `/var/run/docker.sock`.
+3. **Socket path.** The gateway mounts the rootless user's socket (`$XDG_RUNTIME_DIR/docker.sock`), not `/var/run/docker.sock`. The daemon maps container uid 0 to the padi host user, so the gateway container must run as `PADI_UID=0 PADI_GID=0`; any other uid cannot open the socket or write `/srv/agent` and fails with `permission denied`.
 4. **Networking.** Rootless networking uses a user-space stack. Internal networks, container-to-container traffic and any host firewall rules for containers must be tested; the egress design in 9.1 must pass `netcheck.sh` under it.
 5. **Storage driver.** Native overlayfs on the Ubuntu 24.04 kernel; fuse-overlayfs only as a fallback.
 6. **gVisor.** `runsc` has an arm64 build; whether it works with rootless Docker, and what it costs on a 2 OCPU VM, is measured by `scripts/runtime-bench.sh`.
@@ -1618,6 +1618,7 @@ services:
         PKG: cmd/router
     environment:
       ROUTER_CONFIG: /etc/padi/router.yaml
+      ROUTER_TOKEN: ${ROUTER_TOKEN}
       NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
@@ -1660,9 +1661,12 @@ services:
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_INSTALLATION_ID: ${GITHUB_APP_INSTALLATION_ID:-${GITHUB_INSTALLATION_ID:-}}
       GITHUB_APP_PRIVATE_KEY_PATH: /srv/agent/secrets/github-app.pem
+    # Rootless shared-host: 0:0 is the padi host user inside the namespace (11.1A).
+    user: "${PADI_UID:-65532}:${PADI_GID:-65532}"
     volumes:
       - ../config/gateway.yaml:/etc/padi/gateway.yaml:ro
-      - /var/run/docker.sock:/var/run/docker.sock
+      - ../config/policies.yaml:/etc/padi/policies.yaml:ro
+      - "${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock"
       - /srv/agent:/srv/agent
     networks:
       - agent-net

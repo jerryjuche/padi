@@ -74,7 +74,7 @@ Use when a task stays `EXECUTING` with no visible progress. Evidence: `update.md
 
 ## 5. Shared-Host Bring-Up and Triage (dedicated user, rootless daemon)
 
-Use when padi runs beside another service on the same VM: padi gets its own user, its own rootless Docker daemon and its own tree under `/srv/agent`, and publishes no host ports.
+Use when padi runs beside another service on the same VM: padi gets its own user, its own rootless Docker daemon and its own tree under `/srv/agent`, and publishes no host ports. Evidence: `update.md` §33.
 
 1. Run the idempotent bootstrap as root. It creates the user and `/srv/agent`, clones the branch to `/srv/agent/src`, installs and starts rootless Docker, builds `sandbox-agent-session:latest`, creates `deploy/.env` (mode 600) when missing, starts only `router egress-proxy gateway`, and finishes with `scripts/netcheck.sh`:
    ```bash

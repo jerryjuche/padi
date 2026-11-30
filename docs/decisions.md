@@ -303,6 +303,15 @@ Tracked low-severity follow-up: host-side credentials still appear in process ar
 
 Evidence is in `update.md` §20.
 
+## Shared-host deployment on a rootless daemon (2026-11-29)
+
+Adding padi to a VM that already runs another service decided four points. Evidence: `update.md` §33, `docs/runbooks.md` runbook 5.
+
+1. **Dedicated user, dedicated daemon.** padi runs as its own non-root user with its own rootless Docker daemon and tree under `/srv/agent`. It publishes no host ports and never starts the `caddy` compose service, because 80/443 and 8080 belong to the other app. `scripts/padi-bootstrap.sh` is the single bring-up path; `scripts/setup-shared-host.sh` is the manual equivalent for a host without a repo checkout.
+2. **Container uid 0 under rootless.** The daemon maps container uid 0 to the padi host user, so `PADI_UID=0 PADI_GID=0` is correct for a rootless socket and a plain host uid is correct for a rootful one. A non-zero value under rootless fails with `dial unix ... permission denied` even though the socket is mounted. This maps only to the unprivileged padi user; it does not grant root on the host and does not expose the root daemon.
+3. **Config is mounted, not relative.** Every service reads its YAML from `/etc/padi/<name>.yaml`, including `policies.yaml`. A relative path inside a container silently resolves against the wrong working directory and is unreadable; the config file and the Compose mount must always change together.
+4. **Credentials only, no PAT.** Repo work needs a GitHub App (`GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`). No personal-access-token code path exists and none was added: the missing-credentials failure is fixed by supplying the App, not by changing code. `ROUTER_TOKEN` is shared by router, egress-proxy and gateway; omitting it from the router makes every chat turn `401`.
+
 ## Sources
 
 - <https://opencode.ai/docs/api> — Authoritative V2 HTTP API index; `/openapi.json` linked there was queried locally via `opencode api get /openapi.json` for V1 endpoint/event/auth schemas.

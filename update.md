@@ -616,6 +616,8 @@ Per `README.md` §8.8:
 6. On each allowed repo, enable branch protection on the default branch: require PRs, block force pushes.
 7. The gateway signs a short-lived RS256 JWT, exchanges it for an installation token and passes it per git command via `-c http.extraheader=...`. It never writes the token to git config, an image or a container.
 
+In the containerised deployment the same three values come from `deploy/.env` (Compose reads that file, not `.env.local`), and Compose fixes the key mount at `/srv/agent/secrets/github-app.pem`. Missing any of them fails only repo tasks, with `gitops: GitHub App env not set`; plain chat keeps working. See §33 and `docs/runbooks.md` runbook 5.
+
 A local path repo (`clone /tmp/...`) needs none of these; the fake GitHub credentials were used only for the local loop.
 
 ### 14.4 Model choice
@@ -1797,6 +1799,7 @@ Owner: send a fresh `clone jerryjuche/koder and read the readme`, tap **Approve 
 
 ---
 
+
 ## 32. Development branch and shared-host access (2026-11-30)
 
 ### Done
@@ -1818,3 +1821,59 @@ Owner: send a fresh `clone jerryjuche/koder and read the readme`, tap **Approve 
 ### Next
 
 Local: authenticate `gh`, push `development`. VM: store the PAT, configure the credential helper, re-run `scripts/padi-bootstrap.sh`.
+
+## 33. Shared-host VM bring-up on ARM64 (2026-11-29)
+
+### Context
+
+The owner's Oracle Always Free ARM64 VM already runs another service (its own Caddy on 80/443 and a sandbox runner on 8080), so padi had to be added without touching it. Preflight on the VM: Ubuntu 24.04.5, kernel `7.0.0-1011-oracle` aarch64, 2 CPUs, ~11.9 GB RAM, `cgroup2fs`, passwordless sudo. Installed `uidmap fuse-overlayfs slirp4netns dbus-user-session` for rootless Docker. A pending kernel upgrade to `1017` was left unapplied (no reboot).
+
+Isolation: a dedicated `padi` user (uid 1002, not root) with its own rootless daemon and tree under `/srv/agent`; padi's stack publishes no host ports, and the `caddy` compose service is never started on this host.
+
+### Bring-up
+
+`scripts/padi-bootstrap.sh` (branch `agent/vm-bootstrap-b53482d`) is the single command: it creates the user and `/srv/agent`, clones the branch as that user, installs and starts rootless Docker, builds `sandbox-agent-session:latest`, creates `deploy/.env` (mode 600) when absent, starts only `router egress-proxy gateway`, and runs `scripts/netcheck.sh`. The stack came up with no host ports bound.
+
+After the owner filled `deploy/.env` (`DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `ROUTER_TOKEN`, `NVIDIA_API_KEY`), `scripts/netcheck.sh` inside a real session container returned **8/8** correct: router and egress-proxy reachable (`200`), Telegram, cloud metadata, host services and sibling container networks blocked (`000`), no `docker.sock`.
+
+### Fixes found by the live run
+
+1. **`git rev-parse` as root — `dubious ownership`.** The bootstrap cloned as `padi` and then read `HEAD` as root. It now prints `HEAD` through `runuser -u padi`.
+2. **`read config/policies.yaml: permission denied`.** `policies_file` was relative, but the gateway container's working directory is not the repo root, and the file was not mounted at all. `config/gateway.yaml` now uses `/etc/padi/policies.yaml` and Compose mounts `../config/policies.yaml:/etc/padi/policies.yaml:ro`.
+3. **Router `401` on every chat turn.** `config/router.yaml` requires `ROUTER_TOKEN`, but Compose passed the token only to the gateway and egress-proxy. The router environment now sets `ROUTER_TOKEN: ${ROUTER_TOKEN}`.
+4. **`dial unix /var/run/docker.sock: connect: permission denied`.** Under a rootless daemon, container uid 0 *is* the padi host user; any other uid can neither open `/run/user/1002/docker.sock` nor write `/srv/agent`. The bootstrap now exports `PADI_UID=0 PADI_GID=0` when `DOCKER_SOCK` matches `/run/user/*`, and keeps the host uid for a rootful daemon. The rootless socket is still the only daemon reachable from the container: no root daemon, no other service's containers.
+
+No application code changed for any of these; the fixes are the config path, one Compose line, one mount and the uid mapping.
+
+### Evidence
+
+Abridged from the VM run (containers are `deploy-router`, `deploy-gateway`, `deploy-egress-proxy`, none publishing a host port):
+
+```bash
+$ scripts/netcheck.sh          # from inside a real session container
+# router 200, egress-proxy 200; telegram, cloud metadata, host services and
+# sibling container networks all 000; no docker.sock
+netcheck: 8/8 correct
+
+$ docker compose -f /srv/agent/src/deploy/docker-compose.yml logs --tail=2 gateway
+gateway: ready (chat=padi/agent-chat, build=padi/agent-build, plan=padi/agent-plan, network=agent-session-net)
+gateway: task dcc74439-d491-4a1f-b315-3642414a3d57 failed: clone: gitops: GitHub App env not set
+         (GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID, GITHUB_APP_PRIVATE_KEY_PATH)
+
+$ go test -count=1 ./cmd/gateway/
+ok  	.../cmd/gateway
+$ sh -n scripts/padi-bootstrap.sh     # clean
+```
+
+The earlier `401` (`chat status 401: router_error`) and `dial unix /var/run/docker.sock: connect: permission denied` lines are gone from the log after fixes 3 and 4.
+
+### Status and next
+
+Running and reachable from Telegram: the router, model and Telegram paths work, and the contract gate runs. What is left is credential-only:
+
+1. Owner creates the GitHub App (Contents and Pull requests read/write, no webhook), installs it on the target repos, and copies the App ID and installation ID. No PAT: the code only implements GitHub App auth.
+2. `sudo install -o padi -g padi -m 600 github-app.pem /srv/agent/secrets/github-app.pem`, add `GITHUB_APP_ID` and `GITHUB_APP_INSTALLATION_ID` to `deploy/.env`, restart `gateway`.
+3. Send a **new** repo message (the failed one is already handled by its idempotency key), for example `clone jerryjuche/padi and tell me what it does`.
+
+If the NVIDIA key turns out not to have access to `nvidia/nemotron-3.5-bolt-e4b`, the failure will be a provider error at the router, not a clone error; §14.4 has the model switch. VM-only drills from `docs/decisions.md` (keepalive floor, 256 MB OOM, rclone upload, Caddy TLS, monitors) remain open and are still the M0 gate.
+
