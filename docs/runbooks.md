@@ -1,6 +1,6 @@
 # Operations & Recovery Runbooks
 
-Reference: `README.md` §11.8, §11.9, §14 and `BUILD_SPEC.md` §2.4 (M0), §3.7[cite: 2, 4]; local implementation evidence in `update.md` §§23–29.
+Reference: `README.md` §11.8, §11.9, §14 and `BUILD_SPEC.md` §2.4 (M0), §3.7[cite: 2, 4]; local implementation evidence in `update.md` §§23–32.
 
 ## 1. Growing the OCI Boot Volume (50 GB to ~100 GB)
 
@@ -71,3 +71,37 @@ Use when a task stays `EXECUTING` with no visible progress. Evidence: `update.md
    docker inspect <container> --format '{{json .HostConfig.ExtraHosts}}'
    ```
 5. Check router health from a container on `agent-session-net` (`http://router:8090/healthz`). Compose deployments have a real `router` container and use Docker DNS; the `ExtraHosts` mapping is only for the local host-bridge runtime. Do not open egress or set `internal=false` to work around a DNS miss.
+
+## 5. Shared-Host Bring-Up and Triage (dedicated user, rootless daemon)
+
+Use when padi runs beside another service on the same VM: padi gets its own user, its own rootless Docker daemon and its own tree under `/srv/agent`, and publishes no host ports.
+
+1. Run the idempotent bootstrap as root. It creates the user and `/srv/agent`, clones the branch to `/srv/agent/src`, installs and starts rootless Docker, builds `sandbox-agent-session:latest`, creates `deploy/.env` (mode 600) when missing, starts only `router egress-proxy gateway`, and finishes with `scripts/netcheck.sh`:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/jerryjuche/padi/agent/vm-bootstrap-b53482d/scripts/padi-bootstrap.sh -o /tmp/padi-bootstrap.sh
+   sudo sh /tmp/padi-bootstrap.sh
+   ```
+2. As the padi user, fill `deploy/.env` (never paste secrets into chat; keep the file 600): `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `ROUTER_TOKEN`, `NVIDIA_API_KEY`, and later `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID`.
+3. Re-run the bootstrap after editing `.env`; it restarts padi's stack and leaves the other service alone. Never start the `caddy` compose service on this host: ports 80/443 belong to the other app.
+
+Triage for the failures seen on first bring-up:
+
+| Symptom in the gateway log | Cause | Fix |
+|---|---|---|
+| `read config/policies.yaml: permission denied` | the container's working directory is not the repo root, so the relative `policies_file` misses | `policies_file: "/etc/padi/policies.yaml"` plus the `policies.yaml:/etc/padi/policies.yaml:ro` mount |
+| `dial unix /var/run/docker.sock: connect: permission denied` | the container runs as a non-root uid, but the rootless socket is owned by the padi host user, who is container uid 0 | run the gateway as `PADI_UID=0 PADI_GID=0`; the bootstrap does this automatically for `/run/user/*` sockets |
+| `chat status 401 ... unauthorized` | the router requires `ROUTER_TOKEN`, but Compose passed it only to the gateway and egress-proxy | `ROUTER_TOKEN: ${ROUTER_TOKEN}` in the router environment |
+| `gitops: GitHub App env not set (GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID, GITHUB_APP_PRIVATE_KEY_PATH)` | a plain chat reply never clones; only a repo task needs App credentials | create the App (README §8.8), `sudo install -o padi -g padi -m 600 github-app.pem /srv/agent/secrets/github-app.pem`, add both IDs to `deploy/.env`, restart `gateway` |
+| `fatal: detected dubious ownership in repository` | git runs as root against a tree owned by padi | run it through `runuser -u padi -- ...`, as the bootstrap does |
+
+Two Telegram gotchas: a message that already failed keeps its idempotency key (`tg-CHATID-MESSAGEID`), so resending identical text answers "I already handled that message" — send new wording; and the bot looks silent when `agent.telegram_state.last_update_id` is ahead of real update IDs (reset it to `0`).
+
+Health checks (replace `1002` with `id -u padi`):
+
+```bash
+sudo -u padi env DOCKER_HOST=unix:///run/user/1002/docker.sock docker ps
+sudo -u padi env DOCKER_HOST=unix:///run/user/1002/docker.sock \
+  docker compose -f /srv/agent/src/deploy/docker-compose.yml logs --tail=20 gateway
+```
+
+Expected: `gateway: ready (chat=..., build=..., plan=..., network=agent-session-net)` with no `401`; `docker ps` shows only padi's own containers.
