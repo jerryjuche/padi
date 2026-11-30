@@ -78,7 +78,7 @@ Use when padi runs beside another service on the same VM: padi gets its own user
 
 1. Run the idempotent bootstrap as root. It creates the user and `/srv/agent`, clones the branch to `/srv/agent/src`, installs and starts rootless Docker, builds `sandbox-agent-session:latest`, creates `deploy/.env` (mode 600) when missing, starts only `router egress-proxy gateway`, and finishes with `scripts/netcheck.sh`:
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/jerryjuche/padi/development/scripts/padi-bootstrap.sh -o /tmp/padi-bootstrap.sh
+   curl -fsSL https://raw.githubusercontent.com/jerryjuche/padi/main/scripts/padi-bootstrap.sh -o /tmp/padi-bootstrap.sh
    sudo sh /tmp/padi-bootstrap.sh
    ```
    If the repo is private, give the `padi` user read access first: store a fine-grained PAT with **Contents: Read** at `/srv/agent/secrets/github-pat` (`chown padi:padi`, `chmod 600`), then configure a credential helper that reads it:
