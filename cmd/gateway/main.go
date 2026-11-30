@@ -872,6 +872,14 @@ func (a *application) handleUpdate(ctx context.Context, u telegram.Update) error
 	if u.Message == nil {
 		return nil
 	}
+
+	// WP1/Q4: Route photo messages to HandlePhoto for .padi-inbox/ ingestion.
+	// Photos have empty Text but populated Photo array; detect before the text check.
+	if u.Message.Photo != nil {
+		ctx = context.WithValue(ctx, telegram.ClientKey, a.tg)
+		return telegram.HandlePhoto(ctx, u)
+	}
+
 	chatID := u.Message.Chat.ID
 	text := strings.TrimSpace(u.Message.Text)
 	if text == "" {

@@ -13,6 +13,14 @@ import (
 	"time"
 )
 
+// ContextKey is the type for context keys used to pass data such as *Client.
+type contextKey struct {
+	name string
+}
+
+// ClientKey is the context key used to pass *Client to handlers such as HandlePhoto.
+var ClientKey = contextKey{name: "telegram.client"}
+
 // Client is a small Telegram Bot API client. BaseURL is overridable so the
 // whole loop can be tested locally with httptest.
 type Client struct {
@@ -29,11 +37,13 @@ type Update struct {
 	CallbackQuery *CallbackQuery `json:"callback_query"`
 }
 
+// Message is the subset of a Telegram message used by the gateway.
 type Message struct {
 	MessageID int64  `json:"message_id"`
 	Chat      Chat   `json:"chat"`
 	From      User   `json:"from"`
 	Text      string `json:"text"`
+	Photo   []photoSize `json:"photo"`
 }
 
 type Chat struct {
