@@ -312,6 +312,14 @@ Adding padi to a VM that already runs another service decided four points. Evide
 3. **Config is mounted, not relative.** Every service reads its YAML from `/etc/padi/<name>.yaml`, including `policies.yaml`. A relative path inside a container silently resolves against the wrong working directory and is unreadable; the config file and the Compose mount must always change together.
 4. **Credentials only, no PAT.** Repo work needs a GitHub App (`GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`). No personal-access-token code path exists and none was added: the missing-credentials failure is fixed by supplying the App, not by changing code. `ROUTER_TOKEN` is shared by router, egress-proxy and gateway; omitting it from the router makes every chat turn `401`.
 
+## Preview hosting under the API origin (2026-11-30)
+
+Live previews must open on a phone, but 80/443 on the shared VM belong to the other service's Caddy and padi's own Caddy cannot bind them (`update.md` §33). Adding `preview.<API_DOMAIN>` would mean editing another service's configuration and issuing another certificate, so previews are served from the padi API origin instead: `https://<API_DOMAIN>/p/<128-bit-token>/` with `X-Robots-Tag: noindex`, `Content-Security-Policy: sandbox`, an explicit content type per artifact, and a handler that refuses any request carrying the API session cookie. The trade-off is deliberate — preview HTML shares an origin it must never be able to authenticate against, which is why the CSP and the cookie refusal are load-bearing rather than decorative. Artifacts leave the container as one validated archive (host `CopyOut` carries a single file under a byte cap), are extracted to `/srv/agent/previews/<token>/` and expire after 24 hours. Evidence: `docs/plans/2026-11-30-m4-upgrade-plan.md` WP5.
+
+## Media inbox inside the workspace mount (2026-11-30)
+
+Telegram photos and documents must be readable by the session container, and `CONTRACT.md` Rule 3 allows exactly one read-write mount (`/workspace`, the checkout itself). Rather than amend a non-negotiable rule, uploads are staged at `/workspace/.padi-inbox/` and that path is excluded from bundle inspection, from the diff handed to the owner and from protected-path scanning. A staged file therefore cannot enter a pushed branch or a pull-request diff by construction; the alternative — a second read-write mount — was rejected because it widens the boundary for a convenience, not a requirement. Evidence: `docs/plans/2026-11-30-m4-upgrade-plan.md` WP1.
+
 ## Sources
 
 - <https://opencode.ai/docs/api> — Authoritative V2 HTTP API index; `/openapi.json` linked there was queried locally via `opencode api get /openapi.json` for V1 endpoint/event/auth schemas.

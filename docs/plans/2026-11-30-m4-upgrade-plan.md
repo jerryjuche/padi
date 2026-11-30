@@ -50,7 +50,7 @@ Size guide: **S** ≈ under half a day, **M** ≈ 1–2 days, **L** ≈ 3+ days 
 1. `internal/gateway/telegram/api.go`: extend `Message` with `Caption`, `Photo []PhotoSize`, `Document *Document`; add `PhotoSize{FileID, FileUniqueID, Width, Height, FileSize}` and `Document{FileID, FileName, MimeType, FileSize}`. Add `Client.GetFile(ctx, fileID) (File, error)` and `Client.DownloadFile(ctx, filePath, dest string, maxBytes int64) error`, both streaming through the existing `call`/HTTP path with the existing token redaction.
 2. MIME and size policy in one place (`internal/gateway/telegram/media.go`): images `image/jpeg|png|webp`; documents `application/pdf`, `text/plain`, `text/markdown`, `text/csv`, `application/json`, `text/x-log` (and extension fallback). Hard cap **10 MB**; Telegram's own `getFile` ceiling is 20 MB, so 10 MB is a policy choice, not a platform one. Unsupported type or oversize ⇒ **one** Telegram reply naming the limit and the accepted list, then `ReportedError` so the cursor advances.
 3. Highest-resolution `PhotoSize` selection: max by `Width*Height`, tie-broken by `FileSize`, then last element.
-4. Host-side staging: the gateway downloads to the task's workspace before the agent turn, then references it by container path. **Rule 3 constraint:** only `/workspace` is mounted, so the inbox must live inside the repo mount. Staging into `/workspace/.padi-inbox/` therefore lands inside the checkout, which is why the plan also (a) adds `.padi-inbox/` to the gateway's protected-path and bundle exclusions, and (b) never stages into the default branch's tracked tree. This is decision **Q4**.
+4. Host-side staging: the gateway downloads to the task's workspace before the agent turn, then references it by container path. **Rule 3 constraint:** only `/workspace` is mounted, so the inbox must live inside the repo mount. Staging into `/workspace/.padi-inbox/` therefore lands inside the checkout, which is why the plan also (a) adds `.padi-inbox/` to the gateway's protected-path and bundle exclusions, and (b) never stages into the default branch's tracked tree. This is decision **Q4**, settled in favour of staging inside the repo with no contract change.
 5. Prompt wiring: the turn prompt names the staged path and its MIME type; images are routed through `padi/agent-vision`, documents through the normal build/plan alias.
 6. Idempotency: the existing per-update key covers media too; a replayed update must not re-download an already staged file (check by `file_unique_id`).
 
@@ -103,9 +103,7 @@ Size guide: **S** ≈ under half a day, **M** ≈ 1–2 days, **L** ≈ 3+ days 
 **Design, constrained by B10 and B11.**
 1. The session writes preview artifacts to `/workspace/.padi-preview/` and emits **one** archive `/workspace/.padi-preview/out.tar` (cap 8 MB, ≤200 entries, no absolute paths, no symlinks — reuse the strict inspection already used for bundles). One archive is what `CopyOut` can carry.
 2. The gateway copies it out, validates every entry (no `..`, no absolute path, no device nodes, no symlinks, bounded total), and extracts to `/srv/agent/previews/<token>/` where `<token>` is 128 bits of crypto-random, base32-encoded.
-3. Serving. Two options, and the owner must choose:
-   - **(a) Host Caddy block.** Add `preview.<API_DOMAIN>` to the **host's** Caddy, which belongs to the other service on this VM. Explicit owner permission required; `X-Robots-Tag: noindex`, `Content-Security-Policy: sandbox`, no cookies, separate host so it can never read the API origin's session cookie.
-   - **(b) No new listener.** Serve previews from the existing padi API origin under an unguessable path, still token-scoped and noindex, with the cookie path scoped so preview HTML cannot exercise an authenticated API route.
+3. **Serving (decided 2026-11-30, Q2).** Previews are served from the existing padi API origin under an unguessable path — `https://<API_DOMAIN>/p/<token>/` — with `X-Robots-Tag: noindex`, `Content-Security-Policy: sandbox`, an explicit `Content-Type` per artifact kind and no cookie of its own. The host's Caddy is **not** touched: 80/443 belong to the other service on this VM (`update.md` §33), so a `preview.<API_DOMAIN>` site would mean editing another service's configuration and issuing another certificate. The handler additionally **rejects any request that carries the API session cookie** and never echoes request headers, so preview output runs on an origin it cannot use to reach an authenticated route. Accepted trade-off: preview HTML shares the API origin, which makes the sandbox CSP load-bearing rather than defensive-only. Recorded in `docs/decisions.md`.
 4. TTL and cleanup: previews expire after 24 h; `scripts/nightly.sh` removes expired directories (the original spec named `scripts/gc.sh`, which does not exist).
 5. Telegram delivery: the card carries `https://preview.<API_DOMAIN>/<token>/` (or the option-(b) path) as a plain URL button.
 
@@ -175,22 +173,22 @@ Every package reports the same table; a row is only "pass" when the command's re
 | R1 | The four audit fixes are in the tree but **unverified live** (no Docker or GitHub App credentials in the build environment). | A defect could still surface on the VM. | P0 runs one task on a `master`-default repo and asserts PR base + zero published ports before Phase 2 starts. |
 | R2 | Media staging inside `/workspace` pollutes the checkout and could leak into a bundle or a diff. | Hostile-tree or noisy-diff class of failure. | Exclusion in bundle inspection + protected-path check + a test that `.padi-inbox/` never appears in a bundle (Q4). |
 | R3 | Telegram rate limits degrade the live card into an error path. | Task appears failed although the work succeeded. | WP3.2: bounded retry, then silent degradation; the final summary is always a fresh message. |
-| R4 | Preview hosting on `preview.<API_DOMAIN>` crosses the other service's Caddy. | Disturbing a service the owner does not own. | WP5 is blocked on Q2; option (b) needs no host change at all. |
+| R4 | Preview HTML served from the API origin could exercise an authenticated route. | A preview page reaching padi's own API with the owner's session. | Sandbox CSP, 128-bit single-use path tokens, explicit content types, and a handler that refuses any request carrying the session cookie. Option (a) — a separate host — remains available if this proves too loose. |
 | R5 | Extra image packages (`poppler-utils`) push the image past what the 2 OCPU host builds comfortably. | Slow rebuilds. | Measure the delta; the package is small and ARM64-native. |
 | R6 | Session RAM. Vision models run router-side, but a large PDF extracted into context can inflate the prompt. | 2.5 GB container cap and router context limits. | Enforce the 10 MB file cap, name the model context limit, and truncate extraction to a bounded page/character count before prompting. |
 | R7 | Two aliases silently serving the same model gives false confidence in role separation. | Review quality. | WP6.1 verifies model per alias and records it in `update.md`. |
 
 ---
 
-## 7. Open decisions (blocking)
+## 7. Decisions
 
-| ID | Question | Blocks |
+| ID | Question | Resolution |
 |---|---|---|
-| Q1 | How should the two local commits reach GitHub? The build environment has no token, no SSH key and no `gh`. | P0 |
-| Q2 | Preview hosting: (a) add `preview.<API_DOMAIN>` to the host's Caddy (touches the other service), or (b) serve under the padi API origin with an unguessable path? | WP5 |
-| Q3 | Vision: is the NVIDIA key entitled to `nvidia/nemotron-3.5-super-vl-120b-a12b`, or should `agent-vision` route through an added OpenRouter/Gemini key? | WP1 |
-| Q4 | Media inbox: accept staging inside the repo mount with exclusions (no contract change), or amend `CONTRACT.md` §1.3 to allow one extra read-write inbox mount? | WP1 |
-| Q5 | Plan gate strictness: mandatory proposal for **every** workspace turn, or only for turns that intend to write? Today the prompt asks for a `PROPOSAL` before any file change, and read-only requests stay one-turn. | WP4 |
+| Q1 | How should the three local commits reach GitHub? | **OPEN.** The build environment has no token, no SSH key and no `gh` login, and the GitHub connector writes whole files rather than carrying an existing commit, so a ~10k-line diff cannot travel through it without transcription risk. Waiting on an owner-supplied credential file or a manual push of `padi-development.bundle`. |
+| Q2 | Preview hosting | **DECIDED 2026-11-30:** served under the padi API origin (WP5.3). The host Caddy is untouched, no new certificate, no DNS record. |
+| Q3 | Vision provider | **DECIDED 2026-11-30:** the NVIDIA key is entitled to `nvidia/nemotron-3.5-super-vl-120b-a12b`. Verify with one live image before wiring ingestion; keep the OpenRouter fallback out until a real failure justifies it. |
+| Q4 | Media inbox | **DECIDED 2026-11-30:** staged at `/workspace/.padi-inbox/` with bundle and protected-path exclusions. `CONTRACT.md` §1.3 is unchanged. |
+| Q5 | Plan gate strictness | **DECIDED 2026-11-30:** a `PROPOSAL` is required only before a turn that writes; read-only requests stay a single round trip. |
 
 ---
 
