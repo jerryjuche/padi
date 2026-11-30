@@ -6,7 +6,7 @@
 set -eu
 
 REPO=${REPO:-https://github.com/jerryjuche/padi.git}
-BRANCH=${BRANCH:-agent/vm-bootstrap-b53482d}
+BRANCH=${BRANCH:-development}
 PU=${PADI_USER:-padi}
 SRC=${AGENT_SRC:-/srv/agent/src}
 

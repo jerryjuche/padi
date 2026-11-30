@@ -2,14 +2,14 @@
 
 **Project:** Sandbox Agent (single-user remote AI coding agent)
 **Repository:** `/home/gamp/Desktop/padi` (remote `https://github.com/jerryjuche/padi.git`)
-**Last updated:** 2026-11-23
-**Current phase:** **M0 local + Supabase gates COMPLETE and approved; VM-only M0 drills explicitly deferred by owner (Option B); M1 Spine preflight started locally**
+**Last updated:** 2026-11-30
+**Current phase:** **M0–M4 implemented locally; `development` is the integration branch (2026-11-30). VM-only M0 drills and the live Telegram push/PR gate remain owner work.**
 
 ---
 
 ## 1. Repository state
 
-- Branch: current `agent/m0-audit-fixes-b53482d` tracks `origin/agent/m0-audit-fixes-b53482d` and was pushed at `b53482d`. Local `main` still exists; `origin/main` is gone. **No default branch was pushed.**
+- Branch: `development` is the integration branch created from `main` on 2026-11-30; `main` already contains the merge of `agent/vm-bootstrap-b53482d` (PR #1, `fd5cea9`). The later audit/fix history remains on `main` and `origin/agent/vm-bootstrap-b53482d`. **No default branch is pushed by the agent.**
 - Authoritative specs now on disk: `README.md` (v0.6, 150 KB), `BUILD_SPEC.md` (v1.2, 109 KB), `docs/decision-record-v2.md` (moved from repo root to the canonical path), `CONTRACT.md`, `docs/decisions.md`, `docs/runbooks.md`.
 - M0 files created per `BUILD_SPEC.md` §2.4 (see §4), plus `go.mod` (required to build the Go module; spec §1 explicitly permits a single root module).
 - `skills/` and `.github/workflows/ci.yml` were **deliberately not created** in M0 (see §2 decision 3).
@@ -1794,3 +1794,27 @@ $ tail -1 /tmp/opencode/padi-gateway.log
 ### Next
 
 Owner: send a fresh `clone jerryjuche/koder and read the readme`, tap **Approve contract**, and watch `/options` for `Thinking → Agent planning → Agent executing` with `♥ alive` and no proxy error. No PR.
+
+---
+
+## 32. Development branch and shared-host access (2026-11-30)
+
+### Done
+
+- Created `development` from `main` (`fd5cea9`) as the integration branch; `main` already contains PR #1 from `agent/vm-bootstrap-b53482d`.
+- `scripts/padi-bootstrap.sh` now defaults `BRANCH=development`; `docs/runbooks.md` clones the bootstrap from `development`.
+- Documented read-only VM clone access: a fine-grained PAT with **Contents: Read** at `/srv/agent/secrets/github-pat` (mode 600, owned by `padi`) plus a git credential helper that reads it, so the token never appears in the clone URL or shell history.
+- Installed the `i-have-adhd` output skill globally at `~/.agents/skills/i-have-adhd` and registered an always-on rule in `~/.config/opencode/AGENTS.md`. This is user-level tooling only; it does not change the milestone file set.
+
+### Deviations
+
+- The VM clone uses a scoped PAT, not a deploy key, per the owner's choice on 2026-11-30. It is read-only and separate from the gateway's GitHub App credentials; neither may be reused for the other path.
+
+### Open items
+
+- The live PR gate, VM-only M0 drills, old-key revocation and the five pre-redaction DB rows remain open.
+- `development` must be pushed to `origin` after local GitHub auth; no PR to `main` is opened in this pass.
+
+### Next
+
+Local: authenticate `gh`, push `development`. VM: store the PAT, configure the credential helper, re-run `scripts/padi-bootstrap.sh`.

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | M0–M4 implemented; the audit and later fixes are pushed only to `agent/m0-audit-fixes-b53482d` after owner approval. The in-app push/PR flow still waits for genuine owner Telegram taps; no draft PR exists. Evidence in `update.md` §§23–30. No default-branch push and no production claim. |
+| **Status** | M0–M4 implemented; `development` is the integration branch since 2026-11-30 (created from `main`, which already merged PR #1). The in-app push/PR flow still waits for genuine owner Telegram taps; no draft PR exists. Evidence in `update.md` §§23–30 and §32. No default-branch push and no production claim. |
 | **Version** | 0.7 (2026-11-27) |
 | **Owner** | Jerry |
 | **Host** | Oracle Always Free, VM.Standard.A1.Flex, 2 OCPU (Arm), 12 GB RAM, boot volume grown to about 100 GB. The design must fit inside this envelope (verify the allowance, Section 11.8). |

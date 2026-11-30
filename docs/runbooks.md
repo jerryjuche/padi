@@ -78,9 +78,15 @@ Use when padi runs beside another service on the same VM: padi gets its own user
 
 1. Run the idempotent bootstrap as root. It creates the user and `/srv/agent`, clones the branch to `/srv/agent/src`, installs and starts rootless Docker, builds `sandbox-agent-session:latest`, creates `deploy/.env` (mode 600) when missing, starts only `router egress-proxy gateway`, and finishes with `scripts/netcheck.sh`:
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/jerryjuche/padi/agent/vm-bootstrap-b53482d/scripts/padi-bootstrap.sh -o /tmp/padi-bootstrap.sh
+   curl -fsSL https://raw.githubusercontent.com/jerryjuche/padi/development/scripts/padi-bootstrap.sh -o /tmp/padi-bootstrap.sh
    sudo sh /tmp/padi-bootstrap.sh
    ```
+   If the repo is private, give the `padi` user read access first: store a fine-grained PAT with **Contents: Read** at `/srv/agent/secrets/github-pat` (`chown padi:padi`, `chmod 600`), then configure a credential helper that reads it:
+   ```bash
+   sudo -u padi git config --global credential.helper \
+     '!f(){ echo username=x-access-token; echo password=$(cat /srv/agent/secrets/github-pat); }; f'
+   ```
+   The token stays out of the clone URL and shell history. Use `BRANCH=development REPO=<url> sudo -E sh /tmp/padi-bootstrap.sh` to override.
 2. As the padi user, fill `deploy/.env` (never paste secrets into chat; keep the file 600): `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `ROUTER_TOKEN`, `NVIDIA_API_KEY`, and later `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID`.
 3. Re-run the bootstrap after editing `.env`; it restarts padi's stack and leaves the other service alone. Never start the `caddy` compose service on this host: ports 80/443 belong to the other app.
 
