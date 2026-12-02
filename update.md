@@ -2,8 +2,8 @@
 
 **Project:** Sandbox Agent (single-user remote AI coding agent)
 **Repository:** `/home/gamp/Desktop/padi` (remote `https://github.com/jerryjuche/padi.git`)
-**Last updated:** 2026-11-30
-**Current phase:** **M0–M4 implemented locally; `development` is the integration branch (2026-11-30). VM-only M0 drills and the live Telegram push/PR gate remain owner work.**
+**Last updated:** 2026-12-01
+**Current phase:** **M0–M4 implemented and merged into `main` (commit `15f0d0f`); `development` is the integration branch (2026-12-01). VM-only M0 drills remain deferred per owner Option B; live Telegram push/PR gate awaits owner taps.**
 
 ---
 

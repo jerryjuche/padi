@@ -1892,7 +1892,16 @@ Task contract and budget enforcement, checkpoints and `/undo`, `agent-verify` in
 ### Phase 4: Router hardening, queue and capacity (M4)
 Circuit breakers, cooldown handling, queue with one-task-at-a-time admission, memory admission with the keepalive credit, load test for a second slot, agent-eval benchmark that chooses real model IDs.
 **Accept:** queued tasks run strictly one at a time; with `max_sessions: 2` the load test either passes 10 runs or the setting stays at 1 with the evidence recorded; real model IDs replace placeholders.
-**Implementation status (2026-11-27):** the M4 §2.5 report is complete in `update.md` §23. Router aliases, usage persistence, eval isolation, contract/callback fixes, the live trace, heartbeat and role handoffs are implemented locally (§§23–29). `max_sessions` stays at 1; the two-session load test was not run. `agent-embed` and `agent-eval` remain disabled by design, and the latter returns `503 eval_provider_isolation`. Git push is owner-authorized and branch-only; no PR or production deployment is claimed.
+**Implementation status (2026-12-01):** the M4 §2.5 report is complete in `update.md` §§23–32. Router aliases, usage persistence, eval isolation, contract/callback fixes, the live trace, heartbeat and role handoffs are implemented and merged into `main` (commit `15f0d0f`). `max_sessions` stays at 1; the two-session load test was not run. `agent-embed` and `agent-eval` remain disabled by design, and the latter returns `503 eval_provider_isolation`. Git push is owner-authorized and branch-only; no PR or production deployment is claimed.
+
+**What is complete on `main`:**
+- WP1: `internal/gateway/telegram/photos.go` — Telegram photo staging to `.padi-inbox/` via `getFile` API; `HandlePhoto()` with `*Client` from context
+- WP2: `poppler-utils` added to `deploy/session/Dockerfile`
+- Q3: NVIDIA NIM probe verified — `nvidia/nemotron-3.5-super-vl-120b-a12b` model available
+- Q4: `.padi-inbox/` excluded from git/bundle via `.gitignore`
+- Bootstrap: default branch changed from `development` to `main`
+- Egress: `api.telegram.org` added to `config/egress.yaml` build_allowlist
+- Freebuff sites: both environments unpublished
 
 ### Phase 5: API, auth and interfaces (M5, M6, M7)
 OpenAPI contract and generated code, magic-link login, SSE with resume, Next.js UI (chat, approvals with risk and contract, tasks, status), bring-your-own-key.

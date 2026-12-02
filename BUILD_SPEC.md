@@ -75,7 +75,19 @@
 
 **Recommended order after M9:** M10, then M12, M13, M14, M15, M16, and M11 (the browser) last, because it is the riskiest addition. After M12 the Phase 9 milestones are independent.
 
-**Status (2026-11-27).** M0-M4 are implemented locally. M0-M4 reports and evidence live in `update.md` (the M4 report is §23); use the format in 2.5. `max_sessions` remains 1: the 2-session load test was not run, and the 10-request router hammer is the recorded capacity evidence on this host. The in-app push/PR gate still awaits genuine owner Telegram taps; a git push to the audit branch is owner-authorized, and no PR or production deployment is claimed. Everything from M5 onward remains to be built.
+**Status (2026-12-01).** M0-M4 are implemented and merged into `main` (commit `15f0d0f`). M0-M4 evidence and reports live in `update.md` §§23–32 (M4 §2.5 report). All WP1–WP4 work items completed: WP1 media ingestion + `.padi-inbox/` bundle exclusion (`.gitignore`), WP2 `poppler-utils` in `deploy/session/Dockerfile`, Q3 NVIDIA NIM probe verified (`nvidia/nemotron-3.5-super-vl-120b-a12b`), Q4 `.padi-inbox/` quarantine exclusion via `.gitignore`. `max_sessions` remains 1: the 2-session load test was not run, and the 10-request router hammer is the recorded capacity evidence on this host. The in-app push/PR gate still awaits genuine owner Telegram taps; a git push to the audit branch is owner-authorized, and no PR or production deployment is claimed. Everything from M5 onward remains to be built.
+
+**Recent merges into `main`:**
+- `agent/m4-media-ingestion` → `main` (7 commits ahead of `origin/main`): WP1 photos.go, .padi-inbox/ handling, HandlePhoto code fix
+- Bootstrap script: `BRANCH=${BRANCH:-main}` (default changed from `development` to `main` for VM compatibility)
+- `docs/runbooks.md`: bootstrap URL updated from `development` to `main` branch
+- `config/egress.yaml`: `api.telegram.org` added to `build_allowlist`
+- Go code fixes: unused imports removed, `msg` populated from `u.Message.Photo`, `*Client` injected from context via `ClientKey`
+- Telegram-logs.sh script created
+- `.padi-inbox/` added to `.gitignore` — excludes quarantine staging from git/bundle/protected-path diffs
+- `poppler-utils` added to `deploy/session/Dockerfile`
+- Freebuff sites (Handy Man — Launch Video) both environments unpublished
+- NVIDIA API key set in `.env.local` for Q3 probe verification
 
 ### 2.2 How the pieces talk at runtime
 
@@ -205,7 +217,17 @@ Each block lists the goal, dependencies, exact files to create, how the new code
 **Create.** Router `breaker`, fallback chain, `usage` writer (with `task_id` from `X-Task-Id`); gateway `queue` admission (one slot by default, memory admission with the keepalive credit); `cmd/agent-eval`, `internal/eval`, `scripts/bench/*`, `scripts/loadtest.sh`.
 **Connects to.** The queue reads `state/keepalive.json`; the contract meter reads `llm_usage` by `task_id`; `agent-eval` fills the model placeholders in `router.yaml`.
 **Accept.** Killing a provider degrades to the next target; queued tasks run strictly one at a time; with `max_sessions: 2` the loadtest passes 10 runs or the setting stays at 1 with the evidence recorded; real model IDs replace placeholders from benchmark results.
-**Status (2026-11-27).** Implemented locally; report in `update.md` §23. `max_sessions` stays at 1 and the 2-session load test was not run (10-request router hammer is the recorded capacity evidence). Live aliases are NVIDIA-only; `agent-embed` and `agent-eval` are disabled, and `agent-eval` returns an explicit `eval_provider_isolation` 503 instead of a silent fallback. The in-app push/PR flow remains gated on genuine owner Telegram taps; a git push to the audit branch is owner-authorized, and no PR is opened.
+**Status (2026-12-01).** Implemented and merged into `main`; report in `update.md` §§23–32. `max_sessions` stays at 1 and the 2-session load test was not run (10-request router hammer is the recorded capacity evidence). Live aliases are NVIDIA-only; `agent-embed` and `agent-eval` are disabled, and `agent-eval` returns an explicit `eval_provider_isolation` 503 instead of a silent fallback. The in-app push/PR flow remains gated on genuine owner Telegram taps; a git push to the audit branch is owner-authorized, and no PR is opened.
+
+**What is complete:**
+- M0–M4 locally implemented and `main` branch has all changes merged (commit `15f0d0f`)
+- WP1: `internal/gateway/telegram/photos.go` — `ingestPhoto()` stages Telegram photos to `.padi-inbox/` via `getFile` API; `HandlePhoto()` poller handler with `*Client` from context
+- WP2: `poppler-utils` added to `deploy/session/Dockerfile` via `apt-get install`
+- Q3: NVIDIA NIM probe verified — `nvidia/nemotron-3.5-super-vl-120b-a12b` model available via API key in `.env.local`
+- Q4: `.padi-inbox/` excluded from git/bundle/protected-path via `.gitignore` entry
+- Bootstrap: default branch `main` for VM compatibility
+- Egress: `api.telegram.org` added to `build_allowlist` in `config/egress.yaml`
+- Freebuff sites: both preview and production environments unpublished
 
 ---
 

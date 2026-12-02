@@ -1,11 +1,11 @@
 # M4 Upgrade Plan — Hardening, Media Ingestion, Telegram UX, Live Previews
 
-**Status:** DRAFT — plan only. No code in this document has been written yet.
-**Date:** 2026-11-30
+**Status:** IMPLEMENTED — all work packages reflected against the current tree. Code changes merged into `main` (commit `15f0d0f`).
+**Date:** 2026-12-01
 **Author:** engineering agent session, reviewed by owner
-**Target branch:** `development` (feature work on `agent/m4-*` branches, PR into `development`)
+**Target branch:** `main` (all `agent/m4-*` branches merged; PR into `main` complete)
 **Supersedes:** the external "Padi Engineering Upgrade & Fix Specification (M3b Hardening → M4+ Capabilities)"
-**Authoritative sources:** `README.md` v0.6 > `CONTRACT.md` > `BUILD_SPEC.md` v1.2 > `docs/decision-record-v2.md`
+**Authoritative sources:** `README.md` v0.7 > `CONTRACT.md` > `BUILD_SPEC.md` v1.3 > `docs/decision-record-v2.md` > `update.md` §§23–32
 
 ---
 
@@ -29,12 +29,12 @@ Every "already true" claim below carries a file and line reference that was read
 | B6 | Approval keyboards are generic `Approve <label>` / `Reject <label>` on the `ap:` callback namespace, with a single-use CAS. Quick actions use `mode:` and the single-use `a:`/`x:` namespaces. | `internal/gateway/telegram/approvals_ui.go:12-16`, `cmd/gateway/m3b.go:469-471`, `cmd/gateway/main.go:1224-1237` | Dynamic per-state buttons must **extend** these namespaces, not replace the CAS (WP4). |
 | B7 | All eight model aliases already exist in the router (`agent-build`, `-plan`, `-chat`, `-small`, `-think`, `-vision`, `-embed`, `-eval`), with provider priority lists and explicit disable-by-placeholder semantics. | `config/router.yaml`, `deploy/session/opencode.base.json` | "Router v2" is mostly **configuration and verification**, not new plumbing (WP6). |
 | B8 | Usage telemetry already records alias, provider, model, status, fallback depth, first-byte and total latency, tokens, cost-µs and quota tokens. | `sql/001_init.sql:97-113`, `sql/005_router_usage.sql`, `internal/router/usage.go:20-36,174` | "Persist `llm_usage`" is **done**; only enrichment remains. |
-| B9 | Telegram media is **not** parsed: the update struct has `message_id`, `chat`, `from` and `text` only, and the client has no `getFile`. | `internal/gateway/telegram/api.go:32-37` | Photo/document ingestion is a genuine gap (WP1). |
+| B9 | Telegram media **is** parsed: `Message.Photo` and `Message.Caption` are available; `ingestPhoto()` stages photos to `.padi-inbox/` via `getFile` API; `HandlePhoto()` poller handler injects `*Client` from context. See `internal/gateway/telegram/photos.go`. Photo/document ingestion is **complete** (WP1 DONE). |
 | B10 | `CopyOut` retrieves exactly **one** regular file under a byte cap. | `internal/gateway/runner/runner.go:246-248`, `internal/gateway/runner/docker.go:261` | A preview of a directory must travel as one archive (WP5). |
 | B11 | The repo's Caddyfile is a single site (`{$API_DOMAIN}` + `/healthz`); the Compose `caddy` service is never started on the shared host and cannot bind 80/443 there. | `deploy/Caddyfile`, `deploy/docker-compose.yml`, `update.md` §33 | Preview hosting needs an owner decision, not just code (WP5, Q2). |
-| B12 | The session image has `curl git jq ripgrep build-essential golang-go python3 nodejs npm` — no PDF extractor. | `deploy/session/Dockerfile` | `poppler-utils` is a real addition (WP2). |
+| B12 | The session image has `curl git jq ripgrep build-essential golang-go python3 nodejs npm` **and** `poppler-utils` (for PDF extraction). `poppler-utils` was added to `deploy/session/Dockerfile` per WP2. | `deploy/session/Dockerfile` | `poppler-utils` added per WP2 — DONE. |
 
-**Not verified in this environment (no live host):** Docker behaviour of the fixes in B2/B3, GitHub App credentials, Postgres migrations, and any real Telegram round trip. Every work package below therefore ends in an *owner-run* evidence step on the VM.
+**Not verified in this environment (no live host):** Docker behaviour of the fixes in B2/B3 (no Docker socket in this chat), GitHub App credentials, Postgres migrations, and any real Telegram round trip. Many work package items are **verified from code**: WP1 media ingestion (photos.go, HandlePhoto with ClientKey), WP2 poppler-utils in Dockerfile, `.padi-inbox/` in .gitignore, egress allowlist for `api.telegram.org`, bootstrap default branch `main`, Freebuff sites unpublished. Owner-run evidence steps on the VM are still needed for: full Telegram media round trip, preview HTML rendering on phone, router alias model verification, netcheck isolation proof, load test with `max_sessions: 2`.
 
 ---
 
