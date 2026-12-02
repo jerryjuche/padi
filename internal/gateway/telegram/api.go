@@ -37,13 +37,17 @@ type Update struct {
 	CallbackQuery *CallbackQuery `json:"callback_query"`
 }
 
-// Message is the subset of a Telegram message used by the gateway.
+// Message is the subset of a Telegram message used by the gateway. A media
+// upload carries Caption instead of Text, and Photo or Document instead of
+// neither: the poller routes those to handleMedia before the text path.
 type Message struct {
-	MessageID int64  `json:"message_id"`
-	Chat      Chat   `json:"chat"`
-	From      User   `json:"from"`
-	Text      string `json:"text"`
-	Photo   []photoSize `json:"photo"`
+	MessageID int64       `json:"message_id"`
+	Chat      Chat        `json:"chat"`
+	From      User        `json:"from"`
+	Text      string      `json:"text"`
+	Caption   string      `json:"caption"`
+	Photo     []photoSize `json:"photo"`
+	Document  *Document   `json:"document"`
 }
 
 type Chat struct {
@@ -159,6 +163,57 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error)
 		return nil, err
 	}
 	return updates, nil
+}
+
+// Download fetches one Telegram file into memory. getFile is capped at 20 MB by
+// Telegram itself; maxBytes keeps an oversized upload from exhausting the
+// gateway's memory. The returned file path is Telegram's own, which is useless
+// to a caller except for logging.
+func (c *Client) Download(ctx context.Context, fileID string, maxBytes int64) (data []byte, filePath string, err error) {
+	if strings.TrimSpace(fileID) == "" {
+		return nil, "", fmt.Errorf("telegram: download: empty file id")
+	}
+	var file struct {
+		FilePath string `json:"file_path"`
+		FileSize int64  `json:"file_size"`
+	}
+	if err := c.call(ctx, "getFile", url.Values{"file_id": {fileID}}, &file); err != nil {
+		return nil, "", fmt.Errorf("telegram: getFile: %w", err)
+	}
+	if file.FilePath == "" {
+		return nil, "", fmt.Errorf("telegram: getFile returned no file_path")
+	}
+	if maxBytes > 0 && file.FileSize > maxBytes {
+		return nil, file.FilePath, fmt.Errorf("telegram: file is %d bytes, limit is %d", file.FileSize, maxBytes)
+	}
+	base := strings.TrimRight(c.BaseURL, "/")
+	if base == "" {
+		base = "https://api.telegram.org"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/file/bot"+c.Token+"/"+file.FilePath, nil)
+	if err != nil {
+		return nil, file.FilePath, c.redact(err)
+	}
+	resp, err := c.client().Do(req)
+	if err != nil {
+		return nil, file.FilePath, fmt.Errorf("telegram: download: %w", c.redact(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, file.FilePath, fmt.Errorf("telegram: download: HTTP %d", resp.StatusCode)
+	}
+	limit := maxBytes
+	if limit <= 0 {
+		limit = 20 << 20
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, file.FilePath, fmt.Errorf("telegram: read download: %w", c.redact(err))
+	}
+	if int64(len(body)) > limit {
+		return nil, file.FilePath, fmt.Errorf("telegram: file exceeds %d bytes", limit)
+	}
+	return body, file.FilePath, nil
 }
 
 // SendMessage sends an HTML message and returns its message ID.

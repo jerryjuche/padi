@@ -245,7 +245,10 @@ type proposalRecord struct {
 // container and OpenCode session alive is what makes follow-ups conversational:
 // the agent remembers what it read, changed and asked in earlier turns.
 type chatSession struct {
-	mu        sync.Mutex
+	mu sync.Mutex
+	// workDir is the host directory mounted at /workspace in this chat's
+	// container. Uploads are staged inside it because Rule 3 allows one mount.
+	workDir   string
 	repo      string
 	mode      string
 	session   store.Session
@@ -296,6 +299,17 @@ func (c *chatSession) detail() (repo, mode string, sessionID uuid.UUID, lastUsed
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.repo, c.mode, c.session.ID, c.lastUsed, c.busy
+}
+
+// workspaceDir is the host path mounted at /workspace, or empty when no
+// container is open. Media staging refuses to run without it.
+func (c *chatSession) workspaceDir() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.handle.ID == "" {
+		return ""
+	}
+	return c.workDir
 }
 
 func (c *chatSession) snapshot() chatSnapshot {
@@ -873,11 +887,11 @@ func (a *application) handleUpdate(ctx context.Context, u telegram.Update) error
 		return nil
 	}
 
-	// WP1/Q4: Route photo messages to HandlePhoto for .padi-inbox/ ingestion.
-	// Photos have empty Text but populated Photo array; detect before the text check.
-	if u.Message.Photo != nil {
-		ctx = context.WithValue(ctx, telegram.ClientKey, a.tg)
-		return telegram.HandlePhoto(ctx, u)
+	// A photo or document carries a caption instead of text. Downloading it,
+	// staging it inside the workspace and answering it is its own pipeline, so
+	// it must be routed before the empty-text check below.
+	if u.Message.Photo != nil || u.Message.Document != nil {
+		return a.handleMedia(ctx, u)
 	}
 
 	chatID := u.Message.Chat.ID
@@ -1658,7 +1672,7 @@ func (a *application) startTask(ctx context.Context, chatID int64, c command, ke
 			return nil
 		}
 		chat = &chatSession{
-			repo: c.repo, mode: mode, session: session, handle: handle,
+			repo: c.repo, workDir: workDir, mode: mode, session: session, handle: handle,
 			oc: oc, ocSession: ocSession, lastUsed: time.Now(), busy: true,
 			state: "running", lastTask: taskRecord{ID: task.ID.String(), Prompt: c.prompt, Outcome: "running"},
 			live: live, release: releaseSession,

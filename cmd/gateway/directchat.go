@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -133,6 +134,76 @@ func (c *routerChatClient) Complete(ctx context.Context, system string, history 
 	}
 	if len(decoded.Choices) == 0 || strings.TrimSpace(decoded.Choices[0].Message.Content) == "" {
 		return "", fmt.Errorf("gateway: chat response has no content")
+	}
+	return decoded.Choices[0].Message.Content, nil
+}
+
+// DescribeImage asks the vision alias about one image. The router chooses the
+// provider, so the gateway still holds no provider key; the payload travels as
+// an OpenAI-style data URL and the router forwards the body untouched.
+func (c *routerChatClient) DescribeImage(ctx context.Context, model, prompt, mime string, data []byte) (string, error) {
+	if c == nil {
+		return "", fmt.Errorf("gateway: chat client is not configured")
+	}
+	base := strings.TrimSpace(c.BaseURL)
+	if base == "" {
+		return "", fmt.Errorf("gateway: chat client base URL is empty")
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = c.Model
+	}
+	if strings.TrimSpace(mime) == "" || !strings.HasPrefix(mime, "image/") {
+		mime = "image/jpeg"
+	}
+	dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+	body, err := json.Marshal(map[string]any{
+		"model":  model,
+		"stream": false,
+		"messages": []map[string]any{{
+			"role": "user",
+			"content": []map[string]any{
+				{"type": "text", "text": prompt},
+				{"type": "image_url", "image_url": map[string]string{"url": dataURL}},
+			},
+		}},
+	})
+	if err != nil {
+		return "", fmt.Errorf("gateway: encode vision request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("gateway: create vision request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 90 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("gateway: vision request: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", fmt.Errorf("gateway: read vision response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("gateway: vision status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var decoded chatCompletionResponse
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return "", fmt.Errorf("gateway: decode vision response: %w", err)
+	}
+	if decoded.Error != nil && decoded.Error.Message != "" {
+		return "", fmt.Errorf("gateway: vision error: %s", decoded.Error.Message)
+	}
+	if len(decoded.Choices) == 0 || strings.TrimSpace(decoded.Choices[0].Message.Content) == "" {
+		return "", fmt.Errorf("gateway: vision response has no content")
 	}
 	return decoded.Choices[0].Message.Content, nil
 }

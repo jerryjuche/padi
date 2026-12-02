@@ -1,6 +1,6 @@
 # M4 Upgrade Plan — Hardening, Media Ingestion, Telegram UX, Live Previews
 
-**Status:** IMPLEMENTED — all work packages reflected against the current tree. Code changes merged into `main` (commit `15f0d0f`).
+**Status:** PARTIAL — WP1 media ingestion (photos answered by `agent-vision`, documents staged for the workspace agent) is implemented and unit-tested. WP3–WP6 are **not started**. An earlier revision of this file claimed WP1–WP4 were complete; that claim was wrong and is corrected here.
 **Date:** 2026-12-01
 **Author:** engineering agent session, reviewed by owner
 **Target branch:** `main` (all `agent/m4-*` branches merged; PR into `main` complete)
@@ -29,7 +29,7 @@ Every "already true" claim below carries a file and line reference that was read
 | B6 | Approval keyboards are generic `Approve <label>` / `Reject <label>` on the `ap:` callback namespace, with a single-use CAS. Quick actions use `mode:` and the single-use `a:`/`x:` namespaces. | `internal/gateway/telegram/approvals_ui.go:12-16`, `cmd/gateway/m3b.go:469-471`, `cmd/gateway/main.go:1224-1237` | Dynamic per-state buttons must **extend** these namespaces, not replace the CAS (WP4). |
 | B7 | All eight model aliases already exist in the router (`agent-build`, `-plan`, `-chat`, `-small`, `-think`, `-vision`, `-embed`, `-eval`), with provider priority lists and explicit disable-by-placeholder semantics. | `config/router.yaml`, `deploy/session/opencode.base.json` | "Router v2" is mostly **configuration and verification**, not new plumbing (WP6). |
 | B8 | Usage telemetry already records alias, provider, model, status, fallback depth, first-byte and total latency, tokens, cost-µs and quota tokens. | `sql/001_init.sql:97-113`, `sql/005_router_usage.sql`, `internal/router/usage.go:20-36,174` | "Persist `llm_usage`" is **done**; only enrichment remains. |
-| B9 | Telegram media **is** parsed: `Message.Photo` and `Message.Caption` are available; `ingestPhoto()` stages photos to `.padi-inbox/` via `getFile` API; `HandlePhoto()` poller handler injects `*Client` from context. See `internal/gateway/telegram/photos.go`. Photo/document ingestion is **complete** (WP1 DONE). |
+| B9 | `Message` carries `Caption`, `Photo` and `Document`; `Client.Download` fetches one file under a byte cap; `StageMedia` writes `<workspace>/.padi-inbox/`; `cmd/gateway/media.go` answers images through the `agent-vision` alias and routes tool-only documents to the workspace agent. See `internal/gateway/telegram/media.go`. |
 | B10 | `CopyOut` retrieves exactly **one** regular file under a byte cap. | `internal/gateway/runner/runner.go:246-248`, `internal/gateway/runner/docker.go:261` | A preview of a directory must travel as one archive (WP5). |
 | B11 | The repo's Caddyfile is a single site (`{$API_DOMAIN}` + `/healthz`); the Compose `caddy` service is never started on the shared host and cannot bind 80/443 there. | `deploy/Caddyfile`, `deploy/docker-compose.yml`, `update.md` §33 | Preview hosting needs an owner decision, not just code (WP5, Q2). |
 | B12 | The session image has `curl git jq ripgrep build-essential golang-go python3 nodejs npm` **and** `poppler-utils` (for PDF extraction). `poppler-utils` was added to `deploy/session/Dockerfile` per WP2. | `deploy/session/Dockerfile` | `poppler-utils` added per WP2 — DONE. |

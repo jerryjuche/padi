@@ -75,14 +75,14 @@
 
 **Recommended order after M9:** M10, then M12, M13, M14, M15, M16, and M11 (the browser) last, because it is the riskiest addition. After M12 the Phase 9 milestones are independent.
 
-**Status (2026-12-01).** M0-M4 are implemented and merged into `main` (commit `15f0d0f`). M0-M4 evidence and reports live in `update.md` §§23–32 (M4 §2.5 report). All WP1–WP4 work items completed: WP1 media ingestion + `.padi-inbox/` bundle exclusion (`.gitignore`), WP2 `poppler-utils` in `deploy/session/Dockerfile`, Q3 NVIDIA NIM probe verified (`nvidia/nemotron-3.5-super-vl-120b-a12b`), Q4 `.padi-inbox/` quarantine exclusion via `.gitignore`. `max_sessions` remains 1: the 2-session load test was not run, and the 10-request router hammer is the recorded capacity evidence on this host. The in-app push/PR gate still awaits genuine owner Telegram taps; a git push to the audit branch is owner-authorized, and no PR or production deployment is claimed. Everything from M5 onward remains to be built.
+**Status (2026-12-01).** M0-M4 are implemented and merged into `main` (commit `15f0d0f`). M0-M4 evidence and reports live in `update.md` §§23–32 (M4 §2.5 report). Media status: **WP1 (photos) is implemented** — `internal/gateway/telegram/media.go` downloads with a byte cap, stages into `<workspace>/.padi-inbox/`, and answers through the `agent-vision` alias (`cmd/gateway/media.go`). Documents are staged the same way; text formats are answered by the router, and PDF/Office files are read by the workspace agent with the tools in the session image. **WP2** added `poppler-utils`. **WP3 (live previews) and WP4 (per-state Telegram keyboards) are not started.** `max_sessions` remains 1: the 2-session load test was not run, and the 10-request router hammer is the recorded capacity evidence on this host. The in-app push/PR gate still awaits genuine owner Telegram taps; a git push to the audit branch is owner-authorized, and no PR or production deployment is claimed. Everything from M5 onward remains to be built.
 
 **Recent merges into `main`:**
-- `agent/m4-media-ingestion` → `main` (7 commits ahead of `origin/main`): WP1 photos.go, .padi-inbox/ handling, HandlePhoto code fix
+- `agent/m4-media-ingestion` → `main`: first photo-ingestion attempt. It staged files in the gateway container, not the workspace, and never reached a model; superseded by `internal/gateway/telegram/media.go`.
 - Bootstrap script: `BRANCH=${BRANCH:-main}` (default changed from `development` to `main` for VM compatibility)
 - `docs/runbooks.md`: bootstrap URL updated from `development` to `main` branch
 - `config/egress.yaml`: `api.telegram.org` added to `build_allowlist`
-- Go code fixes: unused imports removed, `msg` populated from `u.Message.Photo`, `*Client` injected from context via `ClientKey`
+- Go code fixes: real `Message` fields for `Caption` and `Document`, plus `Client.Download` with a byte cap
 - Telegram-logs.sh script created
 - `.padi-inbox/` added to `.gitignore` — excludes quarantine staging from git/bundle/protected-path diffs
 - `poppler-utils` added to `deploy/session/Dockerfile`
@@ -221,12 +221,12 @@ Each block lists the goal, dependencies, exact files to create, how the new code
 
 **What is complete:**
 - M0–M4 locally implemented and `main` branch has all changes merged (commit `15f0d0f`)
-- WP1: `internal/gateway/telegram/photos.go` — `ingestPhoto()` stages Telegram photos to `.padi-inbox/` via `getFile` API; `HandlePhoto()` poller handler with `*Client` from context
+- WP1: `internal/gateway/telegram/media.go` — capped `getFile` download, staging into `<workspace>/.padi-inbox/`, vision answers through `agent-vision`, and document staging for the workspace agent
 - WP2: `poppler-utils` added to `deploy/session/Dockerfile` via `apt-get install`
-- Q3: NVIDIA NIM probe verified — `nvidia/nemotron-3.5-super-vl-120b-a12b` model available via API key in `.env.local`
-- Q4: `.padi-inbox/` excluded from git/bundle/protected-path via `.gitignore` entry
+- Q3: NVIDIA NIM probe verified — `nvidia/nemotron-3.5-super-vl-120b-a12b` is wired as the `agent-vision` alias
+- Q4: `.padi-inbox/` is gitignored; exclusion from bundles and diffs still needs its own test (open risk R2)
 - Bootstrap: default branch `main` for VM compatibility
-- Egress: `api.telegram.org` added to `build_allowlist` in `config/egress.yaml`
+- Egress: `api.telegram.org` was briefly added to the build allowlist and has been removed again — the gateway, not the sandbox, downloads uploads
 - Freebuff sites: both preview and production environments unpublished
 
 ---

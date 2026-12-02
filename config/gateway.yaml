@@ -45,6 +45,8 @@ opencode:
     chat: "padi/agent-chat"
     small: "padi/agent-small"
     think: "padi/agent-think"
+    # Image understanding: the only alias that must accept image content parts.
+    vision: "padi/agent-vision"
     eval: "padi/agent-eval"
   # Reachable from the gateway; PADI_ROUTER_BASE_URL overrides for local runs.
   router_base_url: "http://router:8090/v1"

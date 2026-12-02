@@ -53,6 +53,7 @@ type Config struct {
 			Chat     string `yaml:"chat"`
 			Small    string `yaml:"small"`
 			Think    string `yaml:"think"`
+			Vision   string `yaml:"vision"`
 			Eval     string `yaml:"eval"`
 		} `yaml:"aliases"`
 		LSP       bool `yaml:"lsp"`
@@ -141,6 +142,7 @@ func (c Config) openCodeAliasMap() map[string]string {
 		"build": o.Aliases.Build, "plan": o.Aliases.Plan,
 		"research": o.Aliases.Research, "chat": o.Aliases.Chat,
 		"small": o.Aliases.Small, "think": o.Aliases.Think, "eval": o.Aliases.Eval,
+		"vision": o.Aliases.Vision,
 	}
 }
 
@@ -172,6 +174,7 @@ func defaults() Config {
 	c.OpenCode.Aliases.Chat = "padi/agent-chat"
 	c.OpenCode.Aliases.Small = "padi/agent-small"
 	c.OpenCode.Aliases.Think = "padi/agent-think"
+	c.OpenCode.Aliases.Vision = "padi/agent-vision"
 	c.OpenCode.Aliases.Eval = "padi/agent-eval"
 	c.OpenCode.LSP = false
 	c.OpenCode.Snapshots = false

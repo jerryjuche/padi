@@ -3,7 +3,7 @@
 **Project:** Sandbox Agent (single-user remote AI coding agent)
 **Repository:** `/home/gamp/Desktop/padi` (remote `https://github.com/jerryjuche/padi.git`)
 **Last updated:** 2026-12-01
-**Current phase:** **M0–M4 implemented and merged into `main` (commit `15f0d0f`); `development` is the integration branch (2026-12-01). VM-only M0 drills remain deferred per owner Option B; live Telegram push/PR gate awaits owner taps.**
+**Current phase:** **M0–M4 implemented and merged into `main`; media ingestion (photos + staged documents) is now implemented and unit-tested. WP3 previews and WP4 per-state keyboards are not started.** Earlier text here claimed WP1–WP4 were complete; that was wrong and is corrected. VM-only M0 drills remain deferred per owner Option B; live Telegram push/PR gate awaits owner taps.
 
 ---
 

@@ -16,7 +16,6 @@ build_allowlist:
   - codeload.github.com
   - objects.githubusercontent.com
   - raw.githubusercontent.com
-  - api.telegram.org
 
 deny_ranges:
   - "0.0.0.0/8"
