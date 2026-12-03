@@ -1962,6 +1962,32 @@ func (a *application) replyKeyboard(ctx context.Context, chatID int64, text stri
 	return err
 }
 
+// telegramAnswerChars keeps one message well inside Telegram's 4096-character
+// ceiling once HTML entities have expanded.
+const telegramAnswerChars = 3000
+
+// replyMarkdown sends a model-written answer as Telegram HTML, splitting it into
+// readable messages and putting the keyboard on the last one. Model answers use
+// markdown, and sendMessage is parse_mode=HTML, so without this the owner sees
+// literal asterisks where the model meant a heading.
+func (a *application) replyMarkdown(ctx context.Context, chatID int64, text string, rows [][]telegram.InlineButton) error {
+	chunks := telegram.Split(strings.TrimSpace(text), telegramAnswerChars)
+	for i, chunk := range chunks {
+		var keyboard [][]telegram.InlineButton
+		if i == len(chunks)-1 {
+			keyboard = rows
+		}
+		rendered := telegram.HTMLFromMarkdown(chunk)
+		if rendered == "" {
+			continue
+		}
+		if _, err := a.tg.SendMessageKeyboard(ctx, chatID, rendered, keyboard); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ownerErrorText turns a small set of infra failures into an actionable card.
 // Raw Docker, SQL and token details stay in the server log only.
 func ownerErrorText(err error) string {

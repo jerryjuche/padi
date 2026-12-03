@@ -239,3 +239,19 @@ func TestDescribeImageSendsBudgetAndNamesFinishReason(t *testing.T) {
 		t.Fatalf("image url=%q", got.Messages[0].Content[1].ImageURL.URL)
 	}
 }
+
+func TestDescribeImageSaysWhenTheAnswerWasCut(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"The image is a field of"},"finish_reason":"length"}]}`)
+	}))
+	defer srv.Close()
+
+	client := &routerChatClient{BaseURL: srv.URL, Token: "router-secret", HTTP: srv.Client()}
+	got, err := client.DescribeImage(context.Background(), "padi/agent-vision", "p", "image/png", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got, "The image is a field of") || !strings.Contains(got, "Cut off at the length limit") {
+		t.Fatalf("DescribeImage()=%q, want the partial answer plus a cut-off note", got)
+	}
+}

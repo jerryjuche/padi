@@ -9,9 +9,29 @@ import (
 	"github.com/jerryjuche/padi/internal/gateway/telegram"
 )
 
-// visionPrompt is used when the owner sends a picture without words. The model
-// is asked for what a person would want to know, not a generic caption.
-const visionPrompt = "Describe this image for the owner in 2-4 short sentences: what it shows, any error text, code or numbers visible, and the most useful next step. If it contains an error message, quote it exactly."
+// visionPrompt is the standing brief for every image answer. A screenshot is
+// read for what the owner needs to decide or do, not for a tour of the
+// interface: the takeaway comes first, exact text is quoted, chrome is left out.
+const visionPrompt = `You are reading this image for its owner, who wants the point of it, not a tour of the interface.
+
+Answer in this order:
+1. Two sentences at most: the takeaway — what the screen, photo or chart is telling them, the number that matters, or the problem that is visible.
+2. "What it says" — only when there is text worth quoting: copy headings, scores, thresholds, list items, button and field labels, code and error text exactly as written, as short bullets. Never restate a figure, label or error from memory.
+3. "What I'd do" — at most three concrete next steps, and only ones the image actually supports.
+
+Rules: quote what is exact and paraphrase nothing that is exact. Leave out menus, icons, avatars, breadcrumbs, theme toggles and other chrome. If something is drawn on the image (an arrow, a circle, a highlight), say what it points at. If text is too small or clipped to read, say so instead of guessing. Stay under 200 words unless the owner asks for more.`
+
+// visionRequest is the instruction sent with an image: the standing brief plus
+// the owner's own words. A caption used to replace the brief entirely, so
+// "analyze this" reached the model with no guidance and produced a page tour.
+func visionRequest(caption string) string {
+	caption = strings.TrimSpace(caption)
+	if caption == "" {
+		return visionPrompt
+	}
+	return visionPrompt + "\n\nThe owner sent this image with the message: " + caption +
+		"\nAnswer that request, and keep the structure above unless it asks for something else."
+}
 
 // textPrompt is the default question for a readable document with no caption.
 const textPrompt = "Summarise this document for the owner: what it is, the key points, and anything that needs action."
@@ -79,10 +99,7 @@ func (a *application) answerImage(ctx context.Context, m telegram.Media, name st
 	if a.chatClient == nil {
 		return a.reply(ctx, m.ChatID, "I can't read images right now: the model router is not configured.")
 	}
-	prompt := m.Caption
-	if strings.TrimSpace(prompt) == "" {
-		prompt = visionPrompt
-	}
+	prompt := visionRequest(m.Caption)
 	answer, err := a.chatClient.DescribeImage(ctx, a.cfg.OpenCodeAlias("vision"), prompt, m.MIME, data)
 	if err != nil {
 		log.Printf("gateway: vision %s: %v", name, scrubForUser(err))
@@ -109,7 +126,7 @@ func (a *application) answerImage(ctx context.Context, m telegram.Media, name st
 	if staged != "" {
 		reply += "\n\nSaved to " + staged + " in the workspace."
 	}
-	return a.replyKeyboard(ctx, m.ChatID, reply, a.buttonsForChat(m.ChatID))
+	return a.replyMarkdown(ctx, m.ChatID, reply, a.buttonsForChat(m.ChatID))
 }
 
 // answerDocument answers readable text directly. Formats that need an
@@ -136,7 +153,8 @@ func (a *application) answerDocument(ctx context.Context, m telegram.Media, name
 			if staged != "" {
 				reply += "\n\nSaved to " + staged + " in the workspace."
 			}
-			return a.replyKeyboard(ctx, m.ChatID, reply, a.buttonsForChat(m.ChatID))
+			// Same markdown-in-plain-text problem as a photo answer.
+			return a.replyMarkdown(ctx, m.ChatID, reply, a.buttonsForChat(m.ChatID))
 		}
 	}
 

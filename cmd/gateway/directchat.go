@@ -39,11 +39,11 @@ const (
 	directNeedsRepo directKind = "needs_repo"
 )
 
-// visionMaxTokens leaves room for the reasoning_content a reasoning vision
-// model writes before its answer. With a small cap the completion ends on
-// finish_reason=length and content comes back null, which reads as "the model
-// said nothing" even though it was working.
-const visionMaxTokens = 1024
+// visionMaxTokens is the answer budget for one image. This vision model is a
+// reasoning model: it spends part of the budget on reasoning_content before it
+// writes anything, so a dense screenshot runs past a small cap and the answer
+// arrives truncated mid-sentence. 2048 leaves room for thinking and answer.
+const visionMaxTokens = 2048
 
 // chatClientTimeout covers one router attempt end to end. A vision model's
 // first byte can take tens of seconds and the answer still has to generate
@@ -218,12 +218,18 @@ func (c *routerChatClient) DescribeImage(ctx context.Context, model, prompt, mim
 	if len(decoded.Choices) == 0 {
 		return "", fmt.Errorf("gateway: vision response has no choices")
 	}
-	if text := strings.TrimSpace(decoded.Choices[0].Message.Content); text != "" {
-		return text, nil
+	choice := decoded.Choices[0]
+	text := strings.TrimSpace(choice.Message.Content)
+	if text == "" {
+		// Name the finish reason: "length" means the token budget ran out before
+		// the model wrote its answer, which is a setting to change, not an outage.
+		return "", fmt.Errorf("gateway: vision response has no content (finish_reason=%q)", choice.FinishReason)
 	}
-	// Name the finish reason: "length" means the token budget ran out before
-	// the model wrote its answer, which is a setting to change, not an outage.
-	return "", fmt.Errorf("gateway: vision response has no content (finish_reason=%q)", decoded.Choices[0].FinishReason)
+	if choice.FinishReason == "length" {
+		// Say the answer was cut instead of letting it trail off mid-sentence.
+		text += "\n\n(Cut off at the length limit — send \"continue\" for the rest.)"
+	}
+	return text, nil
 }
 
 // directChatState is the per-Telegram-chat conversation memory used when no
