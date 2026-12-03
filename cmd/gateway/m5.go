@@ -648,10 +648,11 @@ func (a *application) handleConnectorCallback(ctx context.Context, chatID int64,
 		}
 		return a.replyToCallback(ctx, q, "Disconnected "+slug+". Stored tokens were deleted.", a.buttonsForChat(chatID))
 	case "c":
-		if err := a.connectConnector(ctx, chatID, slug); err != nil {
-			return err
-		}
-		return a.replyToCallback(ctx, q, "Follow the new card above to finish connecting "+slug+".", nil)
+		// The connect flow posts its own card, and a failure replies on its own
+		// too, so this must not rewrite the /connector list. Doing that used to
+		// replace the list with "follow the card above" even when no card was
+		// sent, which is what an expired client id looked like on the phone.
+		return a.connectConnector(ctx, chatID, slug)
 	default:
 		return &telegram.ReportedError{Err: fmt.Errorf("unknown connector action %q", parts[1])}
 	}
