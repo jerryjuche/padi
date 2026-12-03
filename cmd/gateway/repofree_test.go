@@ -23,8 +23,8 @@ type fakeTools struct {
 	args  []string
 }
 
-func (f *fakeTools) Tools(context.Context, int64) ([]toolDef, []string) {
-	return f.defs, []string{"GitHub"}
+func (f *fakeTools) Tools(context.Context, int64) ([]toolDef, []string, []string) {
+	return f.defs, []string{"GitHub"}, nil
 }
 
 func (f *fakeTools) Call(_ context.Context, _ int64, name string, args json.RawMessage) toolOutcome {
@@ -188,6 +188,23 @@ func TestDirectChatRefusesConnectorWritesWithoutARepo(t *testing.T) {
 	}
 	if !strings.Contains(toolOutput, "Refused") {
 		t.Fatalf("tool result=%q, want an explicit refusal", toolOutput)
+	}
+}
+
+// A connector that is connected but whose token was rejected must never be
+// described to the model as "nothing is connected"; that copy sent the owner
+// to /connector looking for a connector they already had.
+func TestDirectToolsBriefSeparatesBrokenFromMissing(t *testing.T) {
+	broken := directToolsBrief(nil, []string{"GitHub"}, []string{"GitHub"})
+	if strings.Contains(broken, "Nothing is connected") {
+		t.Fatalf("brief=%q claims nothing is connected while GitHub is in the vault", broken)
+	}
+	if !strings.Contains(broken, "reconnect") {
+		t.Fatalf("brief=%q, want a reconnect hint", broken)
+	}
+	empty := directToolsBrief(nil, nil, nil)
+	if !strings.Contains(empty, "Nothing is connected") {
+		t.Fatalf("brief=%q, want the genuinely-empty message", empty)
 	}
 }
 
