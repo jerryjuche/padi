@@ -443,7 +443,7 @@ func (a *application) connectGitHub(ctx context.Context, chatID int64) error {
 	code, err := flow.Request(ctx, "")
 	if err != nil {
 		log.Printf("gateway: github device code: %s", scrubForUser(err))
-		return a.reply(ctx, chatID, "GitHub did not issue a device code. Try again in a minute.")
+		return a.reply(ctx, chatID, githubDeviceHint(err, rt.cfg.Connectors.GitHubClientIDEnv))
 	}
 	card := "<b>Connect GitHub</b>\n\n1. Open the link below\n2. Enter code <code>" +
 		html.EscapeString(code.UserCode) + "</code>\n\n" +
@@ -461,6 +461,21 @@ func (a *application) connectGitHub(ctx context.Context, chatID int64) error {
 	}
 	go a.pollGitHubDevice(chatID, msgID, code)
 	return nil
+}
+
+// githubDeviceHint turns GitHub's own device-flow error codes into a sentence
+// the owner can act on. Anything unrecognised keeps the generic retry text.
+func githubDeviceHint(err error, clientIDEnv string) string {
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "device_flow_disabled"):
+		return "Device flow is switched off for that GitHub App. Open the App settings, tick \"Device flow\", save, then send /connector again."
+	case strings.Contains(msg, "incorrect_client_credentials"), strings.Contains(msg, "invalid_client"):
+		return "GitHub rejected the client id. Check " + clientIDEnv + " in deploy/.env (it must be the App's Client ID, not the secret), then send /connector again."
+	case strings.Contains(msg, "invalid_scope"), strings.Contains(msg, "unsupported_scope"):
+		return "GitHub rejected the requested scope. Fix the App's permissions, then send /connector again."
+	}
+	return "GitHub did not issue a device code. Try again in a minute."
 }
 
 func (a *application) pollGitHubDevice(chatID, msgID int64, code connectors.DeviceCode) {

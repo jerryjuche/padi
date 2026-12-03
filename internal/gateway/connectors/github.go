@@ -104,12 +104,44 @@ func (d *DeviceFlow) post(ctx context.Context, endpoint string, form url.Values,
 		return fmt.Errorf("connectors: device read: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("connectors: device flow HTTP %d", resp.StatusCode)
+		return fmt.Errorf("connectors: device flow HTTP %d: %s", resp.StatusCode, briefError(raw))
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return fmt.Errorf("connectors: device decode: %w", err)
 	}
 	return nil
+}
+
+// briefError extracts GitHub's own error fields so a rejected request explains
+// itself in the log. Tokens are never in these fields; the text is truncated so
+// an HTML error page cannot flood the log.
+func briefError(raw []byte) string {
+	var body struct {
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
+	}
+	if json.Unmarshal(raw, &body) == nil && (body.Error != "" || body.ErrorDescription != "") {
+		text := body.Error
+		if body.ErrorDescription != "" {
+			if text != "" {
+				text += ": "
+			}
+			text += body.ErrorDescription
+		}
+		return truncateText(text, 200)
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return "empty response"
+	}
+	return truncateText(text, 200)
+}
+
+func truncateText(value string, n int) string {
+	if len(value) <= n {
+		return value
+	}
+	return value[:n] + "…"
 }
 
 // Request asks GitHub for a user code.
