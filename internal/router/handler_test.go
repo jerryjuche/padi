@@ -454,3 +454,40 @@ func TestHandlerFullAliasRoutingTable(t *testing.T) {
 		})
 	}
 }
+
+func TestHandlerSendsAPhotoSizedBodyToTheVisionTarget(t *testing.T) {
+	// A Telegram photo arrives as a base64 data URL inside the JSON body.
+	// Counting that base64 as text tokens puts a 1 MB photo near 300k tokens,
+	// above the provider's 120k context, so the only vision target is filtered
+	// out before the call and the gateway reports the vision route as down.
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"a red square"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	cfg := testCfg(srv.URL)
+	cfg.Retry.Attempts = 1
+	cfg.Providers["fake"] = config.Provider{
+		Name: "fake", BaseURL: srv.URL + "/v1", APIKey: "provider-secret-value",
+		RPM: 100, Concurrency: 1, SupportsStream: true, SupportsTools: true,
+		MaxContext: 120000, Enabled: true,
+	}
+	cfg.Routes["agent-vision"] = []config.Target{
+		{Provider: "fake", Model: "nvidia/vision", Enabled: true, Priority: 1, SupportsImages: true},
+	}
+	h := NewHandler(cfg, limiter.NewFakeClock(time.Unix(100, 0)))
+
+	image := "data:image/jpeg;base64," + strings.Repeat("A", 700<<10)
+	body := `{"model":"padi/agent-vision","stream":false,"messages":[{"role":"user","content":[` +
+		`{"type":"text","text":"what is this?"},{"type":"image_url","image_url":{"url":"` + image + `"}}]}]}`
+	w := serve(h, chatRequest(body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("provider hits=%d, want 1: the photo never reached the vision target", hits.Load())
+	}
+}

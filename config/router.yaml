@@ -154,5 +154,10 @@ breaker:
 
 rl_cooldown: [1s, 2s, 5s, 15s, 1m]
 queue_max_wait: 20s
-first_byte_timeout: 15s
+# Response headers only arrive after the provider has preloaded the prompt, and
+# a photo's image tokens preload far slower than text. At 15s every attempt on
+# a real photo timed out and surfaced as `503 provider_exhausted`, so this is
+# 45s for the vision model's sake; three attempts still fit inside
+# total_timeout. Lower it only if a text-only route needs faster failover.
+first_byte_timeout: 45s
 total_timeout: 120s

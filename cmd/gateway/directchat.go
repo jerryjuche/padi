@@ -39,6 +39,17 @@ const (
 	directNeedsRepo directKind = "needs_repo"
 )
 
+// visionMaxTokens leaves room for the reasoning_content a reasoning vision
+// model writes before its answer. With a small cap the completion ends on
+// finish_reason=length and content comes back null, which reads as "the model
+// said nothing" even though it was working.
+const visionMaxTokens = 1024
+
+// chatClientTimeout covers one router attempt end to end. A vision model's
+// first byte can take tens of seconds and the answer still has to generate
+// afterwards, so this must not be the shorter of the two limits.
+const chatClientTimeout = 150 * time.Second
+
 type directTurn struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
@@ -62,6 +73,7 @@ type chatCompletionResponse struct {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`
@@ -111,7 +123,7 @@ func (c *routerChatClient) Complete(ctx context.Context, system string, history 
 	}
 	client := c.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = &http.Client{Timeout: chatClientTimeout}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -158,8 +170,9 @@ func (c *routerChatClient) DescribeImage(ctx context.Context, model, prompt, mim
 	}
 	dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
 	body, err := json.Marshal(map[string]any{
-		"model":  model,
-		"stream": false,
+		"model":      model,
+		"stream":     false,
+		"max_tokens": visionMaxTokens,
 		"messages": []map[string]any{{
 			"role": "user",
 			"content": []map[string]any{
@@ -181,7 +194,7 @@ func (c *routerChatClient) DescribeImage(ctx context.Context, model, prompt, mim
 	}
 	client := c.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 90 * time.Second}
+		client = &http.Client{Timeout: chatClientTimeout}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -202,10 +215,15 @@ func (c *routerChatClient) DescribeImage(ctx context.Context, model, prompt, mim
 	if decoded.Error != nil && decoded.Error.Message != "" {
 		return "", fmt.Errorf("gateway: vision error: %s", decoded.Error.Message)
 	}
-	if len(decoded.Choices) == 0 || strings.TrimSpace(decoded.Choices[0].Message.Content) == "" {
-		return "", fmt.Errorf("gateway: vision response has no content")
+	if len(decoded.Choices) == 0 {
+		return "", fmt.Errorf("gateway: vision response has no choices")
 	}
-	return decoded.Choices[0].Message.Content, nil
+	if text := strings.TrimSpace(decoded.Choices[0].Message.Content); text != "" {
+		return text, nil
+	}
+	// Name the finish reason: "length" means the token budget ran out before
+	// the model wrote its answer, which is a setting to change, not an outage.
+	return "", fmt.Errorf("gateway: vision response has no content (finish_reason=%q)", decoded.Choices[0].FinishReason)
 }
 
 // directChatState is the per-Telegram-chat conversation memory used when no

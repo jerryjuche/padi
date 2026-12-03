@@ -184,3 +184,58 @@ func TestTaskAgentEnforcesPlanBeforeEdits(t *testing.T) {
 		t.Fatal("read-only action prompt lost its contract")
 	}
 }
+
+func TestDescribeImageSendsBudgetAndNamesFinishReason(t *testing.T) {
+	type part struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		ImageURL struct {
+			URL string `json:"url"`
+		} `json:"image_url"`
+	}
+	var mu sync.Mutex
+	var got struct {
+		Model     string `json:"model"`
+		Stream    bool   `json:"stream"`
+		MaxTokens int    `json:"max_tokens"`
+		Messages  []struct {
+			Content []part `json:"content"`
+		} `json:"messages"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		// What a reasoning vision model returns when the budget is too small:
+		// the thinking, no answer, and finish_reason=length.
+		fmt.Fprint(w, `{"choices":[{"message":{"content":null,"reasoning_content":"half a thought"},"finish_reason":"length"}]}`)
+	}))
+	defer srv.Close()
+
+	client := &routerChatClient{
+		BaseURL: srv.URL, Token: "router-secret", Model: "padi/agent-chat", HTTP: srv.Client(),
+	}
+	if _, err := client.DescribeImage(context.Background(), "padi/agent-vision", "what is this?", "image/png", []byte("not-a-real-png")); err == nil {
+		t.Fatal("empty content must be an error")
+	} else if !strings.Contains(err.Error(), `finish_reason="length"`) {
+		t.Fatalf("err=%v, want the finish reason named", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got.Model != "padi/agent-vision" || got.Stream {
+		t.Fatalf("model=%q stream=%v", got.Model, got.Stream)
+	}
+	if got.MaxTokens < 512 {
+		t.Fatalf("max_tokens=%d: a reasoning vision model needs room to finish thinking", got.MaxTokens)
+	}
+	if len(got.Messages) != 1 || len(got.Messages[0].Content) != 2 {
+		t.Fatalf("messages=%+v", got.Messages)
+	}
+	if got.Messages[0].Content[0].Type != "text" || got.Messages[0].Content[1].Type != "image_url" {
+		t.Fatalf("parts=%+v", got.Messages[0].Content)
+	}
+	if !strings.HasPrefix(got.Messages[0].Content[1].ImageURL.URL, "data:image/png;base64,") {
+		t.Fatalf("image url=%q", got.Messages[0].Content[1].ImageURL.URL)
+	}
+}

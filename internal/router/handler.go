@@ -119,9 +119,7 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 		Model    string            `json:"model"`
 		Stream   bool              `json:"stream"`
 		Tools    []json.RawMessage `json:"tools"`
-		Messages []struct {
-			Content json.RawMessage `json:"content"`
-		} `json:"messages"`
+		Messages []chatMessage     `json:"messages"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", nil)
@@ -134,13 +132,14 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	normalized := route.NormalizeAlias(alias)
+	withImages := hasImages(envelope.Messages)
 	req := route.Request{
 		Alias:     alias,
 		Body:      raw,
 		Stream:    envelope.Stream,
 		HasTools:  len(envelope.Tools) > 0,
-		HasImages: hasImages(envelope.Messages),
-		EstTokens: len(raw) / 4,
+		HasImages: withImages,
+		EstTokens: estimateTokens(raw, envelope.Messages, withImages),
 		Headers:   map[string]string{},
 	}
 	for _, key := range []string{"X-Task-Id", "X-Session-Id"} {
@@ -362,9 +361,18 @@ func formatUntil(until, now time.Time) string {
 	return until.UTC().Format(time.RFC3339)
 }
 
-func hasImages(messages []struct {
+// chatMessage is the only part of an incoming message the router inspects: the
+// content is either a string or an array of typed parts.
+type chatMessage struct {
 	Content json.RawMessage `json:"content"`
-}) bool {
+}
+
+// imageTokens is what one image costs against max_context. A provider downscales
+// an upload to a fixed number of tiles, so the cost is flat; the base64 length
+// is not the cost.
+const imageTokens = 1600
+
+func hasImages(messages []chatMessage) bool {
 	for _, m := range messages {
 		var parts []struct {
 			Type string `json:"type"`
@@ -378,6 +386,49 @@ func hasImages(messages []struct {
 		}
 	}
 	return false
+}
+
+// estimateTokens guesses the context a request needs. A data URL image is
+// base64 text inside the JSON body, so counting the body's characters as text
+// tokens overstates a photo dozens of times over: a 300 KB JPEG arrives as
+// ~400k "tokens", the max_context filter then drops the only vision target, and
+// the request fails before the provider is ever called. Images are priced flat
+// and text keeps the four-characters-per-token rule.
+func estimateTokens(raw []byte, messages []chatMessage, withImages bool) int {
+	if !withImages {
+		return len(raw) / 4
+	}
+	total := 0
+	for _, m := range messages {
+		var text string
+		if json.Unmarshal(m.Content, &text) == nil {
+			total += len(text) / 4
+			continue
+		}
+		var parts []struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			ImageURL struct {
+				URL string `json:"url"`
+			} `json:"image_url"`
+		}
+		if json.Unmarshal(m.Content, &parts) != nil {
+			total += len(m.Content) / 4
+			continue
+		}
+		for _, p := range parts {
+			switch p.Type {
+			case "image_url":
+				total += imageTokens
+			case "text":
+				total += len(p.Text) / 4
+			}
+		}
+	}
+	if total == 0 {
+		return len(raw) / 4
+	}
+	return total
 }
 
 // retryableReason keeps the upstream status in the 503 body. Without it a
