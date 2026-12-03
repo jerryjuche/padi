@@ -111,6 +111,9 @@ func (rt *m5Runtime) wire(a *application) {
 	a.m5 = rt
 	if rt.connectors != nil {
 		rt.server.Backend = rt.connectors
+		// The same credentials serve repo-free chat, so reading a repository
+		// or an app needs no container.
+		a.tools = &hostTools{svc: rt.connectors}
 	}
 	rt.server.Gate = a.mcpGate
 	rt.server.ChatFor = a.chatForTask

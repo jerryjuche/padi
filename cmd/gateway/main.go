@@ -501,6 +501,11 @@ type application struct {
 	// conversation needs no clone, container or provider keys in the gateway.
 	chatClient *routerChatClient
 
+	// tools exposes the owner's connected connectors to repo-free chat. It is
+	// nil when the connector vault is not configured, which simply means no
+	// tools are advertised.
+	tools toolProvider
+
 	// actions de-duplicates legacy button tokens and approval callbacks. A
 	// token is consumed once; replayed updates cannot start a second run.
 	actions map[string]time.Time
@@ -611,6 +616,7 @@ type buttonTap struct {
 	Action  string
 	Label   string
 	Kind    string
+	Prompt  string
 	Created time.Time
 }
 
@@ -1012,7 +1018,10 @@ func (a *application) handleConversation(ctx context.Context, chatID int64, text
 		}
 		state.add("user", text)
 		state.add("assistant", question)
-		return a.replyKeyboard(ctx, chatID, question, a.buttons(chatID, "empty", ""))
+		// A named repository gets one tap instead of a typing test. Without a
+		// name the question already tells the owner what to send.
+		rows := a.withCloneButton(chatID, a.buttons(chatID, "empty", ""), repoTargetIn(text), text)
+		return a.replyKeyboard(ctx, chatID, question, rows)
 	default:
 		state.add("user", text)
 		state.add("assistant", message)
@@ -1020,26 +1029,36 @@ func (a *application) handleConversation(ctx context.Context, chatID int64, text
 	}
 }
 
+// directCompletion answers one message without a workspace. Connected
+// connectors are attached as real tools, so asking about a repository is a read
+// rather than a request to clone it. Only a write falls back to a workspace.
 func (a *application) directCompletion(ctx context.Context, chatID int64, text, modeHint string) (string, error) {
 	if a.chatClient == nil {
 		return "I'm here. Tell me what you'd like to work on.", nil
 	}
 	history := a.getDirect(chatID).snapshot()
-	return a.chatClient.Complete(ctx, a.buildDirectSystem(chatID, modeHint), history, text)
+	system := a.buildDirectSystem(ctx, chatID, modeHint)
+	defs, _ := a.directToolset(ctx, chatID)
+	if len(defs) == 0 {
+		return a.chatClient.Complete(ctx, system, history, text)
+	}
+	return a.directToolTurn(ctx, chatID, system, history, text, defs)
 }
 
-// buildDirectSystem injects only workspace metadata. The model never receives
-// repo credentials and cannot claim it read files in this direct-chat path.
-func (a *application) buildDirectSystem(chatID int64, modeHint string) string {
+// buildDirectSystem injects workspace metadata and the tools that are actually
+// available this turn. The model never receives repo credentials; the gateway
+// holds them and runs the call.
+func (a *application) buildDirectSystem(ctx context.Context, chatID int64, modeHint string) string {
 	workspace := "No repository is open."
 	if chat := a.getChat(chatID); chat != nil {
 		repo, mode, _, _, _ := chat.detail()
-		workspace = "Active workspace: " + repo + " in " + mode + " mode. You may refer to it, but you have not read its files in this chat."
+		workspace = "Active workspace: " + repo + " in " + mode + " mode. You have not read its files in this chat; use a tool below to read them."
 	}
 	if modeHint != "" {
 		workspace += " The owner selected " + modeHint + " mode for the next workspace task."
 	}
-	return directSystemPrompt + "\n" + workspace
+	defs, conns := a.directToolset(ctx, chatID)
+	return directSystemPrompt + "\n" + workspace + "\n" + directToolsBrief(defs, conns)
 }
 
 func (a *application) handleCallback(ctx context.Context, q *telegram.CallbackQuery) error {
@@ -1138,6 +1157,15 @@ func (a *application) handleTap(ctx context.Context, chatID int64, q *telegram.C
 	tap, ok := a.consumeTap(chatID, token)
 	if !ok {
 		return a.replyToCallback(ctx, q, "That button was already used. Current actions are below.", a.buttonsForChat(chatID))
+	}
+	if tap.Action == "cloneRepo" {
+		// Opening a workspace is the one action that must work before a chat
+		// exists, so it is resolved before the chat lookup below.
+		if err := a.replyToCallback(ctx, q, "Opening "+tap.Kind+"…", nil); err != nil {
+			log.Printf("gateway: spend clone card: %v", scrubForUser(err))
+		}
+		a.clearDirect(chatID)
+		return a.enqueueTask(ctx, chatID, command{repo: tap.Kind, prompt: tap.Prompt}, "tap:"+token, true)
 	}
 	chat := a.getChat(chatID)
 	if chat == nil {
