@@ -634,7 +634,7 @@ breaker:
 
 rl_cooldown: [1s, 2s, 5s, 15s, 1m]
 queue_max_wait: 20s
-first_byte_timeout: 15s
+first_byte_timeout: 45s
 total_timeout: 120s
 ```
 
@@ -647,6 +647,8 @@ handle(request):
   parse body -> alias, stream?, has_tools?, has_images?, est_tokens
   candidates = routes[alias]
   filter candidates: vision if has_images, tools if has_tools, context >= est_tokens
+                     (an image part costs a flat 1600 tokens; the base64 payload
+                      it travels in is not counted as text)
   if none remain -> 400 with clear reason
 
   for each target in candidates:
