@@ -62,6 +62,11 @@ services:
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_INSTALLATION_ID: ${GITHUB_APP_INSTALLATION_ID:-${GITHUB_INSTALLATION_ID:-}}
       GITHUB_APP_PRIVATE_KEY_PATH: /srv/agent/secrets/github-app.pem
+      # M5: 32-byte AES-256-GCM key for the connector vault. Empty disables
+      # connectors without affecting anything else.
+      PADI_CONNECTOR_MASTER_KEY: ${PADI_CONNECTOR_MASTER_KEY:-}
+      # Public GitHub App client_id (not a secret). Device flow needs no PAT.
+      GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
     # Shared-host / rootless deployments: the rootless daemon maps container
     # uid 0 to the padi host user, so PADI_UID/PADI_GID must be 0:0 to reach
     # /run/user/<uid>/docker.sock and write /srv/agent. A non-zero value here
@@ -71,6 +76,7 @@ services:
     volumes:
       - ../config/gateway.yaml:/etc/padi/gateway.yaml:ro
       - ../config/policies.yaml:/etc/padi/policies.yaml:ro
+      - ../config/connectors.yaml:/etc/padi/connectors.yaml:ro
       # DOCKER_SOCK points at a rootless socket (e.g. /run/user/1001/docker.sock)
       # when padi must not share the host's root daemon with other services.
       - "${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock"
@@ -78,6 +84,12 @@ services:
     # The gateway needs the session network for OpenCode HTTP and docker exec.
     # Its own HTTP/UI listener is not part of M3a; add a host firewall rule or
     # an interface-bound listener before exposing port 8080 to sessions.
+    #
+    # Port 8081 is the internal MCP hub. It is bound to loopback only, so the
+    # host Caddy can proxy /oauth/* for connector callbacks without exposing
+    # the hub to the internet. Remove the mapping if no OAuth provider is used.
+    ports:
+      - "127.0.0.1:8081:8081"
     networks:
       - agent-net
       - agent-session-net

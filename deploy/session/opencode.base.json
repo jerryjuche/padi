@@ -7,6 +7,15 @@
   "instructions": [
     "/opt/agent/AGENTS.target.md"
   ],
+  "mcp": {
+    "servers": {
+      "web": {
+        "type": "remote",
+        "url": "http://gateway:8081/mcp/web",
+        "enabled": true
+      }
+    }
+  },
   "permissions": [
     {
       "action": "*",

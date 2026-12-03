@@ -680,6 +680,15 @@ func (a *application) handleApprovalCallback(ctx context.Context, chatID int64, 
 	case err != nil:
 		return a.reportError(ctx, chatID, err)
 	}
+	// A connector write gate is decided mid-task and has no task-state gate of
+	// its own: the waiting MCP call reads the recorded decision directly.
+	if approval.Action == approvals.ActionCredentialUse {
+		word := "Rejected"
+		if decided {
+			word = "Approved"
+		}
+		return a.editApprovalCard(ctx, chatID, q, word+" connector write.")
+	}
 	if a.db != nil {
 		current, err := a.db.GetTask(ctx, approval.TaskID)
 		want := store.StateAwaitingPushApproval

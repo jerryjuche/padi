@@ -35,6 +35,15 @@ type Update struct {
 	UpdateID      int64          `json:"update_id"`
 	Message       *Message       `json:"message"`
 	CallbackQuery *CallbackQuery `json:"callback_query"`
+	PollAnswer    *PollAnswer    `json:"poll_answer"`
+}
+
+// PollAnswer is one owner vote. Only the poll ID, the voter and the chosen
+// option indexes are used; poll questions are never parsed as commands.
+type PollAnswer struct {
+	PollID    string `json:"poll_id"`
+	User      User   `json:"user"`
+	OptionIDs []int  `json:"option_ids"`
 }
 
 // Message is the subset of a Telegram message used by the gateway. A media
@@ -66,11 +75,17 @@ type CallbackQuery struct {
 	Data    string   `json:"data"`
 }
 
-// InlineButton is one Telegram inline-keyboard button. CallbackData is sent
-// back verbatim in a callback_query, never displayed to the user.
+// InlineButton is one Telegram inline-keyboard button. Exactly one action is
+// set: CallbackData (a callback_query), URL, CopyText (instant clipboard) or
+// WebApp. Style tints the button on clients that support it.
 type InlineButton struct {
-	Text         string `json:"text"`
-	CallbackData string `json:"callback_data"`
+	Text              string          `json:"text"`
+	CallbackData      string          `json:"callback_data,omitempty"`
+	URL               string          `json:"url,omitempty"`
+	CopyText          *CopyTextButton `json:"copy_text,omitempty"`
+	Style             string          `json:"style,omitempty"`
+	IconCustomEmojiID string          `json:"icon_custom_emoji_id,omitempty"`
+	WebApp            *WebAppInfo     `json:"web_app,omitempty"`
 }
 
 func (c *Client) client() *http.Client {
@@ -157,7 +172,7 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error)
 	params := url.Values{}
 	params.Set("offset", strconv.FormatInt(offset, 10))
 	params.Set("timeout", strconv.Itoa(c.PollSeconds))
-	params.Set("allowed_updates", `["message","callback_query"]`)
+	params.Set("allowed_updates", `["message","callback_query","poll_answer"]`)
 	var updates []Update
 	if err := c.call(ctx, "getUpdates", params, &updates); err != nil {
 		return nil, err

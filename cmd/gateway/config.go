@@ -93,6 +93,24 @@ type Config struct {
 		APIURL       string `yaml:"api_url"`
 		DefaultDraft bool   `yaml:"default_draft"`
 	} `yaml:"github"`
+	// Research points at egress-proxy's hardened /v1/research API. The gateway
+	// never dials the public internet directly.
+	Research struct {
+		EgressURL  string `yaml:"egress_url"`
+		TokenEnv   string `yaml:"token_env"`
+		MaxResults int    `yaml:"max_results"`
+	} `yaml:"research"`
+	// MCP is the internal Streamable HTTP hub containers can reach.
+	MCP struct {
+		Listen  string   `yaml:"listen"`
+		Origins []string `yaml:"origins"`
+	} `yaml:"mcp"`
+	Connectors struct {
+		RegistryFile      string `yaml:"registry_file"`
+		MasterKeyEnv      string `yaml:"master_key_env"`
+		GitHubClientIDEnv string `yaml:"github_client_id_env"`
+		PublicBaseURL     string `yaml:"public_base_url"`
+	} `yaml:"connectors"`
 }
 
 func (c Config) ApprovalTTL() (time.Duration, error) {
@@ -199,6 +217,14 @@ func defaults() Config {
 	c.Risk.IncidentHigh = 2
 	c.GitHub.APIURL = "https://api.github.com"
 	c.GitHub.DefaultDraft = true
+	c.Research.EgressURL = "http://egress-proxy:3129"
+	c.Research.TokenEnv = "ROUTER_TOKEN"
+	c.Research.MaxResults = 6
+	c.MCP.Listen = ":8081"
+	c.MCP.Origins = []string{"http://gateway:8081", "http://localhost:8081", "http://127.0.0.1:8081"}
+	c.Connectors.RegistryFile = "config/connectors.yaml"
+	c.Connectors.MasterKeyEnv = "PADI_CONNECTOR_MASTER_KEY"
+	c.Connectors.GitHubClientIDEnv = "GITHUB_OAUTH_CLIENT_ID"
 	return c
 }
 
@@ -263,6 +289,18 @@ func (c Config) validate() error {
 	}
 	if c.GitHub.APIURL == "" || !strings.Contains(c.GitHub.APIURL, "://") {
 		return fmt.Errorf("gateway: github.api_url must be an http(s) URL")
+	}
+	if c.Research.EgressURL != "" && !strings.Contains(c.Research.EgressURL, "://") {
+		return fmt.Errorf("gateway: research.egress_url must be an http(s) URL or empty")
+	}
+	if c.Research.MaxResults < 1 || c.Research.MaxResults > 10 {
+		return fmt.Errorf("gateway: research.max_results must be 1-10")
+	}
+	if c.MCP.Listen != "" && !strings.Contains(c.MCP.Listen, ":") {
+		return fmt.Errorf("gateway: mcp.listen must be host:port")
+	}
+	if c.Connectors.MasterKeyEnv == "" {
+		return fmt.Errorf("gateway: connectors.master_key_env is required")
 	}
 	return nil
 }

@@ -87,3 +87,27 @@ risk:
 github:
   api_url: "https://api.github.com"
   default_draft: true            # owner can choose "ready" on the approval card
+
+# Web research goes through egress-proxy's SSRF-guarded API. The gateway holds
+# no search-provider key and never dials the public internet itself.
+research:
+  egress_url: "http://egress-proxy:3129"
+  token_env: "ROUTER_TOKEN"
+  max_results: 6
+
+# Internal Streamable HTTP MCP hub. Session containers reach it on
+# agent-session-net; no host port is required for containers to use it.
+mcp:
+  listen: ":8081"
+  origins:
+    - "http://gateway:8081"
+    - "http://localhost:8081"
+    - "http://127.0.0.1:8081"
+
+connectors:
+  registry_file: "config/connectors.yaml"
+  master_key_env: "PADI_CONNECTOR_MASTER_KEY"   # 32-byte base64 or hex
+  github_client_id_env: "GITHUB_OAUTH_CLIENT_ID"
+  # Public origin for OAuth callbacks, e.g. https://padi.example.com.
+  # Leave empty to keep PKCE providers disabled until the host proxy is ready.
+  public_base_url: ""

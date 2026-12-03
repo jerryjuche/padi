@@ -23,6 +23,10 @@ type Renderer struct {
 	Recorder     MessageRecorder
 	EditInterval time.Duration
 	MaxChars     int
+
+	// PinLive pins the live status card while the task runs. It defaults to
+	// false so existing tests and callers keep their current behaviour.
+	PinLive bool
 }
 
 // Render is pure so event-to-line mapping is table-testable.
@@ -144,6 +148,19 @@ func (r *Renderer) RelayWithLive(ctx context.Context, chatID int64, sessionID uu
 		return "", err
 	}
 	r.record(ctx, sessionID, taskID, chatID, statusID)
+	// The pinned live card is the mobile anchor while work runs. It becomes
+	// the final answer, so it is unpinned but never deleted.
+	if live != nil && r.PinLive {
+		if err := r.Client.PinChatMessage(ctx, chatID, statusID); err != nil {
+			fmt.Printf("telegram: pin live card: %v\n", err)
+		} else {
+			defer func() {
+				if err := r.Client.UnpinChatMessage(context.Background(), chatID, statusID); err != nil {
+					fmt.Printf("telegram: unpin live card: %v\n", err)
+				}
+			}()
+		}
+	}
 
 	lastText := initial
 	lastMarkup := ""

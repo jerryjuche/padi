@@ -30,6 +30,14 @@ jq \
           "baseURL": $base
         })
       else . end
+    # The MCP hub authenticates with ROUTER_TOKEN and addresses the gateway by
+    # task id. Rendering the header here keeps env interpolation out of the
+    # static config and never writes a secret to disk.
+    | if .mcp.servers.web then
+        .mcp.servers.web.headers = ((.mcp.servers.web.headers // {}) + {
+          "X-Padi-Task": $task
+        })
+      else . end
   ' "$OPENCODE_BASE_CONFIG" > "$CONFIG_DIR/opencode.json"
 
 chmod 600 "$CONFIG_DIR/opencode.json"

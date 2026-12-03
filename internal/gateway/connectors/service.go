@@ -1,0 +1,333 @@
+package connectors
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jerryjuche/padi/internal/gateway/mcp"
+)
+
+// refreshWindow renews a token slightly before it expires so a call never
+// races the deadline.
+const refreshWindow = 2 * time.Minute
+
+// Service ties the vault, store, registry and OAuth flows together.
+type Service struct {
+	Vault    *Vault
+	Store    *Store
+	Registry *Registry
+	GitHub   *DeviceFlow
+	HTTP     *http.Client
+	Now      func() time.Time
+	// OAuthRedirect is the public callback the provider will hit, e.g.
+	// https://<API_DOMAIN>/oauth/callback.
+	OAuthRedirect string
+}
+
+func (s *Service) now() time.Time {
+	if s != nil && s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Service) client() *http.Client {
+	if s != nil && s.HTTP != nil {
+		return s.HTTP
+	}
+	return &http.Client{Timeout: 45 * time.Second}
+}
+
+// Ready reports whether the service can store credentials.
+func (s *Service) Ready() bool {
+	return s != nil && s.Vault != nil && s.Store != nil
+}
+
+// SaveToken seals and stores a freshly issued token.
+func (s *Service) SaveToken(ctx context.Context, chatID int64, e Entry, tok Token) error {
+	if !s.Ready() {
+		return errors.New("connectors: vault is not configured")
+	}
+	access, err := s.Vault.Seal([]byte(tok.AccessToken))
+	if err != nil {
+		return err
+	}
+	refresh, err := s.Vault.Seal([]byte(tok.RefreshToken))
+	if err != nil {
+		return err
+	}
+	scopes := strings.Join(e.Scopes, " ")
+	if tok.Scope != "" {
+		scopes = tok.Scope
+	}
+	return s.Store.Upsert(ctx, Connector{
+		ChatID: chatID, Slug: e.Slug, DisplayName: e.DisplayName,
+		MCPURL: e.MCPURL, AuthType: e.AuthType, Scopes: scopes,
+		Access: access, Refresh: refresh, ExpiresAt: tok.ExpiresAt(s.now()),
+	})
+}
+
+// SaveBearer stores a static API key for a bearer-token MCP.
+func (s *Service) SaveBearer(ctx context.Context, chatID int64, e Entry, key string) error {
+	if strings.TrimSpace(key) == "" {
+		return errors.New("connectors: empty API key")
+	}
+	return s.SaveToken(ctx, chatID, e, Token{AccessToken: key, TokenType: "Bearer"})
+}
+
+// List returns the chat's connectors without exposing token bytes.
+func (s *Service) List(ctx context.Context, chatID int64) ([]Connector, error) {
+	if !s.Ready() {
+		return nil, errors.New("connectors: vault is not configured")
+	}
+	return s.Store.List(ctx, chatID)
+}
+
+// Disconnect forgets one connector.
+func (s *Service) Disconnect(ctx context.Context, chatID int64, slug string) error {
+	if !s.Ready() {
+		return errors.New("connectors: vault is not configured")
+	}
+	return s.Store.Delete(ctx, chatID, slug)
+}
+
+// AccessToken returns a usable plaintext token, refreshing it in place when it
+// is close to expiry. The refreshed token is re-sealed before the call returns.
+func (s *Service) AccessToken(ctx context.Context, chatID int64, slug string) (Connector, string, error) {
+	if !s.Ready() {
+		return Connector{}, "", errors.New("connectors: vault is not configured")
+	}
+	c, err := s.Store.Get(ctx, chatID, slug)
+	if err != nil {
+		return Connector{}, "", err
+	}
+	plain, err := s.Vault.Open(c.Access)
+	if err != nil {
+		return Connector{}, "", err
+	}
+	token := string(plain)
+	if token == "" {
+		return Connector{}, "", fmt.Errorf("connectors: %s has no access token", slug)
+	}
+	if c.ExpiresAt == nil || s.now().Add(refreshWindow).Before(*c.ExpiresAt) {
+		return c, token, nil
+	}
+	refreshPlain, err := s.Vault.Open(c.Refresh)
+	if err != nil {
+		return Connector{}, "", err
+	}
+	if len(refreshPlain) == 0 {
+		return c, token, nil
+	}
+	entry, _ := s.Registry.Get(slug)
+	var renewed Token
+	switch c.AuthType {
+	case AuthDeviceFlow:
+		if s.GitHub == nil {
+			return c, token, nil
+		}
+		renewed, err = s.GitHub.Refresh(ctx, string(refreshPlain))
+	case AuthOAuthPKCE:
+		oauth := &OAuth{Entry: entry, RedirectURL: s.OAuthRedirect, HTTP: s.client()}
+		renewed, err = oauth.Refresh(ctx, string(refreshPlain))
+	default:
+		return c, token, nil
+	}
+	if err != nil {
+		// A failed refresh must not silently downgrade to an expired token.
+		return Connector{}, "", fmt.Errorf("connectors: refresh %s: %w", slug, err)
+	}
+	if err := s.SaveTokenRefresh(ctx, chatID, c, renewed); err != nil {
+		return Connector{}, "", err
+	}
+	return c, renewed.AccessToken, nil
+}
+
+// SaveTokenRefresh keeps the connector row but replaces its tokens.
+func (s *Service) SaveTokenRefresh(ctx context.Context, chatID int64, c Connector, tok Token) error {
+	access, err := s.Vault.Seal([]byte(tok.AccessToken))
+	if err != nil {
+		return err
+	}
+	refresh, err := s.Vault.Seal([]byte(tok.RefreshToken))
+	if err != nil {
+		return err
+	}
+	return s.Store.SetTokens(ctx, chatID, c.Slug, access, refresh, tok.ExpiresAt(s.now()))
+}
+
+// ListTools asks the vendor MCP for its tool list and narrows the advertised
+// tools to names the hub can classify.
+func (s *Service) ListTools(ctx context.Context, chatID int64, slug string) ([]mcp.Tool, error) {
+	c, token, err := s.AccessToken(ctx, chatID, slug)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.rpc(ctx, c, token, "tools/list", nil)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Tools []mcp.Tool `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("connectors: %s tools/list decode: %w", slug, err)
+	}
+	for i := range payload.Tools {
+		if payload.Tools[i].InputSchema == nil {
+			payload.Tools[i].InputSchema = json.RawMessage(`{"type":"object"}`)
+		}
+	}
+	return payload.Tools, nil
+}
+
+// CallTool proxies one tools/call to the vendor and flattens its content.
+func (s *Service) CallTool(ctx context.Context, chatID int64, slug, name string, args json.RawMessage) (mcp.ToolResult, error) {
+	c, token, err := s.AccessToken(ctx, chatID, slug)
+	if err != nil {
+		return mcp.ToolResult{}, err
+	}
+	params := map[string]any{"name": name}
+	if len(args) > 0 {
+		params["arguments"] = json.RawMessage(args)
+	}
+	raw, err := s.rpc(ctx, c, token, "tools/call", params)
+	if err != nil {
+		return mcp.ToolResult{}, err
+	}
+	return flatten(raw), nil
+}
+
+// rpc sends one stateless JSON-RPC request upstream with the owner's token.
+func (s *Service) rpc(ctx context.Context, c Connector, token, method string, params any) (json.RawMessage, error) {
+	endpoint := strings.TrimSpace(c.MCPURL)
+	if endpoint == "" {
+		return nil, fmt.Errorf("connectors: %s has no MCP endpoint", c.Slug)
+	}
+	payload := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
+	if params != nil {
+		payload["params"] = params
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("connectors: encode: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("connectors: request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", mcp.ProtocolVersion)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := s.client().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("connectors: %s: %w", c.Slug, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, fmt.Errorf("connectors: %s read: %w", c.Slug, err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("connectors: %s rejected the stored token; reconnect it", c.Slug)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("connectors: %s HTTP %d", c.Slug, resp.StatusCode)
+	}
+	return decodeRPC(raw, resp.Header.Get("Content-Type"))
+}
+
+// decodeRPC accepts either a plain JSON-RPC response or an event stream. The
+// stream is read to the last complete data frame, which is the one carrying
+// the result.
+func decodeRPC(raw []byte, contentType string) (json.RawMessage, error) {
+	type envelope struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	parse := func(chunk []byte) (json.RawMessage, error, bool) {
+		var env envelope
+		if err := json.Unmarshal(chunk, &env); err != nil {
+			return nil, nil, false
+		}
+		if env.Error != nil {
+			return nil, fmt.Errorf("connectors: upstream error %d: %s", env.Error.Code, env.Error.Message), true
+		}
+		if len(env.Result) == 0 {
+			return nil, nil, false
+		}
+		return env.Result, nil, true
+	}
+	if strings.Contains(strings.ToLower(contentType), "text/event-stream") {
+		var last json.RawMessage
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if data == "" || data == "[DONE]" {
+				continue
+			}
+			if result, err, ok := parse([]byte(data)); ok {
+				if err != nil {
+					return nil, err
+				}
+				last = result
+			}
+		}
+		if len(last) == 0 {
+			return nil, errors.New("connectors: upstream stream carried no result")
+		}
+		return last, nil
+	}
+	result, err, ok := parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("connectors: upstream returned no result")
+	}
+	return result, nil
+}
+
+// flatten turns an MCP tools/call result into one text payload.
+func flatten(raw json.RawMessage) mcp.ToolResult {
+	var payload struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(raw, &payload); err == nil && len(payload.Content) > 0 {
+		var b strings.Builder
+		for _, part := range payload.Content {
+			if part.Type == "text" && part.Text != "" {
+				if b.Len() > 0 {
+					b.WriteString("\n")
+				}
+				b.WriteString(part.Text)
+			}
+		}
+		if b.Len() > 0 {
+			return mcp.ToolResult{Text: b.String(), IsError: payload.IsError}
+		}
+	}
+	compact := strings.TrimSpace(string(raw))
+	if len(compact) > 20000 {
+		compact = compact[:20000] + "…"
+	}
+	return mcp.ToolResult{Text: compact}
+}

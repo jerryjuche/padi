@@ -165,11 +165,19 @@ func run() error {
 		Token:       botToken,
 		PollSeconds: cfg.Telegram.PollTimeoutS,
 	}
+	// Publish the command menu and start the M5 services. Both are non-fatal:
+	// a Telegram hiccup must never stop the gateway from accepting messages.
+	if err := tg.SetMyCommands(ctx, telegram.CommandMenu(), nil); err != nil && ctx.Err() == nil {
+		log.Printf("gateway: set command menu: %v", scrubForUser(err))
+	}
+	m5 := newM5Runtime(ctx, cfg, dsn, routerToken, tg)
+	defer m5.Close()
 	renderer := &telegram.Renderer{
 		Client:       tg,
 		Recorder:     db,
 		EditInterval: time.Duration(cfg.Telegram.EditIntervalMS) * time.Millisecond,
 		MaxChars:     cfg.Telegram.MaxMessageChars,
+		PinLive:      true,
 	}
 	if _, err := r.Reconcile(ctx, map[string]bool{}); err != nil {
 		log.Printf("gateway: reconcile: %v", err)
@@ -200,7 +208,11 @@ func run() error {
 		chatClient: &routerChatClient{
 			BaseURL: routerBaseURL, Token: routerToken, Model: cfg.DirectModel(),
 		},
+		lastMsg: make(map[int64]int64),
 	}
+	m5.wire(app)
+	go m5.janitor.Run(ctx, 10*time.Second)
+	go m5.serve(ctx)
 	go approvalManager.ExpireLoop(ctx)
 	go app.taskWorker(ctx)
 	poller := &telegram.Poller{
@@ -512,6 +524,14 @@ type application struct {
 	// waits for an owner tap, so running it inline would block the same poller
 	// that has to deliver that tap.
 	tasks chan taskJob
+
+	// m5 owns chat hygiene, the MCP hub, web research and the connector vault.
+	// It is nil in tests that do not need those services.
+	m5 *m5Runtime
+
+	// lastMsg is the most recent inbound message per chat, so the gateway can
+	// tick the reaction lifecycle (👀 → ⚡ → ✅/❌) on the owner's own message.
+	lastMsg map[int64]int64
 }
 
 type traceEntry struct {
@@ -887,6 +907,11 @@ func (a *application) handleUpdate(ctx context.Context, u telegram.Update) error
 		return nil
 	}
 
+	// Acknowledge the owner's own message immediately, then start the reaction
+	// lifecycle that ends in ✅ or ❌ on the same message.
+	a.rememberInbound(u.Message.Chat.ID, u.Message.MessageID)
+	a.react(ctx, u.Message.Chat.ID, "👀")
+
 	// A photo or document carries a caption instead of text. Downloading it,
 	// staging it inside the workspace and answering it is its own pipeline, so
 	// it must be routed before the empty-text check below.
@@ -898,6 +923,12 @@ func (a *application) handleUpdate(ctx context.Context, u telegram.Update) error
 	text := strings.TrimSpace(u.Message.Text)
 	if text == "" {
 		return nil
+	}
+
+	// M5 commands (clean, cancel, connector, research, preview, diff) are
+	// handled before the conversation router so plain chat never sees them.
+	if isM5Command(text) {
+		return a.handleM5Command(ctx, chatID, text)
 	}
 
 	key := fmt.Sprintf("tg-%d-%d", chatID, u.Message.MessageID)
@@ -1050,6 +1081,8 @@ func (a *application) handleCallback(ctx context.Context, q *telegram.CallbackQu
 		return a.replyToCallback(ctx, q, a.helpText(), a.buttonsForChat(chatID))
 	case strings.HasPrefix(data, "ap:"):
 		return a.handleApprovalCallback(ctx, chatID, q, data)
+	case strings.HasPrefix(data, "cn:"):
+		return a.handleConnectorCallback(ctx, chatID, q, data)
 	case strings.HasPrefix(data, "exec:"):
 		taskID := strings.TrimPrefix(data, "exec:")
 		chat := a.getChat(chatID)
@@ -1184,7 +1217,11 @@ func (a *application) helpText() string {
 		"• /research — read, search and report; no edits\n" +
 		"• /status — show the active workspace\n" +
 		"• /options — live underground trace and stored events\n" +
+		"• /research <question> — search the web and answer with cited sources\n" +
+		"• /connector — connect GitHub, Supabase, Canva, Slack or Gmail\n" +
 		"• /undo [n] — restore a saved checkpoint\n" +
+		"• /clean — delete transient status messages\n" +
+		"• /cancel — stop the running session\n" +
 		"• /new — close this workspace and start fresh\n\n" +
 		"Buttons offer next steps for this conversation. Use /build, /plan or /research when you want to switch mode."
 }
@@ -1587,6 +1624,7 @@ func (a *application) startTask(ctx context.Context, chatID int64, c command, ke
 	if err != nil {
 		return a.reportError(ctx, chatID, err)
 	}
+	a.react(ctx, chatID, "⚡")
 	a.mu.Lock()
 	if a.budgets == nil {
 		a.budgets = make(map[uuid.UUID]contract.Budget)
@@ -1733,6 +1771,7 @@ func (a *application) startTask(ctx context.Context, chatID int64, c command, ke
 		chat.setLastTask(taskRecord{ID: task.ID.String(), Prompt: c.prompt, Outcome: "awaiting approval", Evidence: summary})
 		chat.setProposal(nil)
 		a.event(taskCtx, session.ID, &task.ID, "status", map[string]string{"state": "AWAITING_PUSH_APPROVAL"})
+		a.react(taskCtx, chatID, "✅")
 		return nil
 	}
 
@@ -1750,6 +1789,7 @@ func (a *application) startTask(ctx context.Context, chatID int64, c command, ke
 		chat.setProposal(nil)
 	}
 	a.event(taskCtx, session.ID, &task.ID, "done", map[string]string{"summary": summary})
+	a.react(taskCtx, chatID, "✅")
 	return nil
 }
 
@@ -2009,6 +2049,7 @@ func (a *application) reportError(ctx context.Context, chatID int64, err error) 
 }
 
 func (a *application) fail(ctx context.Context, session store.Session, task store.Task, chatID int64, cause error) {
+	a.react(ctx, chatID, "❌")
 	reason := scrubForUser(cause)
 	log.Printf("gateway: task %s failed: %s", task.ID, reason)
 	if chat := a.getChat(chatID); chat != nil {
