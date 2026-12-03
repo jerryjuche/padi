@@ -410,9 +410,9 @@ func ensureRepoQuestion(question, request string) string {
 // directToolset lists the owner's connected tools for one conversation turn.
 // A gateway with no connector vault advertises nothing, and the prompt says so
 // instead of pretending a read is impossible in principle.
-func (a *application) directToolset(ctx context.Context, chatID int64) ([]toolDef, []string) {
+func (a *application) directToolset(ctx context.Context, chatID int64) ([]toolDef, []string, []string) {
 	if a.tools == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	return a.tools.Tools(ctx, chatID)
 }
@@ -420,12 +420,20 @@ func (a *application) directToolset(ctx context.Context, chatID int64) ([]toolDe
 // directToolsBrief tells the model exactly which tools exist this turn. Vague
 // capability copy is what made it answer "I cannot read repos" to a question
 // whose answer was one tool call away.
-func directToolsBrief(defs []toolDef, conns []string) string {
+func directToolsBrief(defs []toolDef, conns, broken []string) string {
 	if len(defs) == 0 {
 		if len(conns) == 0 {
-			return "Connected tools: none. Nothing is connected in /connector, so you cannot read a repository this turn. Say that in one line and mention /connector; never ask the owner for a repo link just so you can look at it."
+			return "Connected tools: none. Nothing is connected in /connector, so you cannot read a repository this turn. Say that in one line, name /connector as the fix, and never ask the owner for a repo link just so you can look at it."
 		}
-		return "Connected tools: " + strings.Join(conns, ", ") + " (no tools were listed). Do not claim you read anything this turn."
+		// Connected but unusable. Without this the model told the owner
+		// "nothing is connected" while GitHub sat in the vault with a dead
+		// token, which sends them down the wrong path.
+		why := "no tools were listed"
+		if len(broken) > 0 {
+			why = strings.Join(broken, ", ") + " failed to load its tool list (the token or the MCP endpoint was rejected)"
+		}
+		return "Connected: " + strings.Join(conns, ", ") + ", but " + why +
+			". Say in one line that the connection exists and needs reconnecting in /connector, then stop. Never ask for a repo link, never claim you read anything this turn."
 	}
 	names := make([]string, 0, len(defs))
 	for _, d := range defs {
@@ -434,8 +442,12 @@ func directToolsBrief(defs []toolDef, conns []string) string {
 			break
 		}
 	}
-	return "Connected tools (" + strings.Join(conns, ", ") + "): " + strings.Join(names, ", ") +
+	brief := "Connected tools (" + strings.Join(conns, ", ") + "): " + strings.Join(names, ", ") +
 		". Reads run immediately; a write is refused here, so offer a workspace for those."
+	if len(broken) > 0 {
+		brief += " Also connected but not loaded this turn: " + strings.Join(broken, ", ") + ". Mention that only if it matters to the question."
+	}
+	return brief
 }
 
 // toolSpecs converts the advertised tools into the request shape the router

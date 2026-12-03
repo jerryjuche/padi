@@ -34,7 +34,11 @@ type toolOutcome struct {
 // Everything runs on the gateway: no container, no clone and no vendor token
 // ever reaches the model.
 type toolProvider interface {
-	Tools(ctx context.Context, chatID int64) ([]toolDef, []string)
+	// Tools returns what the model can call, every connector the owner has
+	// connected, and the ones that are connected but could not list their
+	// tools. The last two are separate so the model can say "GitHub is
+	// connected but its token was rejected" instead of "nothing is connected".
+	Tools(ctx context.Context, chatID int64) ([]toolDef, []string, []string)
 	Call(ctx context.Context, chatID int64, name string, args json.RawMessage) toolOutcome
 }
 
@@ -58,9 +62,10 @@ type hostTools struct {
 }
 
 type toolCache struct {
-	at    time.Time
-	defs  []toolDef
-	conns []string
+	at     time.Time
+	defs   []toolDef
+	conns  []string
+	broken []string
 	// slugOf maps the model-facing tool name back to the connector that
 	// advertised it, and bare to the vendor's own tool name.
 	slugOf map[string]string
@@ -70,17 +75,17 @@ type toolCache struct {
 // Tools lists the tools of every connected connector. A connector that cannot
 // list its tools is not advertised, so the model never claims a capability the
 // gateway cannot deliver.
-func (h *hostTools) Tools(ctx context.Context, chatID int64) ([]toolDef, []string) {
+func (h *hostTools) Tools(ctx context.Context, chatID int64) ([]toolDef, []string, []string) {
 	if h == nil || h.svc == nil || !h.svc.Ready() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if entry, ok := h.cached(chatID); ok {
-		return entry.defs, entry.conns
+		return entry.defs, entry.conns, entry.broken
 	}
 	list, err := h.svc.List(ctx, chatID)
 	if err != nil {
 		log.Printf("gateway: list connectors: %s", scrubForUser(err))
-		return nil, nil
+		return nil, nil, nil
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Slug < list[j].Slug })
 
@@ -92,17 +97,20 @@ func (h *hostTools) Tools(ctx context.Context, chatID int64) ([]toolDef, []strin
 		tool mcp.Tool
 	}
 	var all []offered
-	var conns []string
+	var conns, broken []string
 	for _, c := range list {
 		if strings.TrimSpace(c.MCPURL) == "" {
 			continue
 		}
+		// Counted as connected before the call, because a connector whose
+		// token expired is still connected; only its tools are missing.
+		conns = append(conns, c.DisplayName)
 		tools, err := h.svc.ListTools(listCtx, chatID, c.Slug)
 		if err != nil {
 			log.Printf("gateway: %s tools/list: %s", c.Slug, scrubForUser(err))
+			broken = append(broken, c.DisplayName)
 			continue
 		}
-		conns = append(conns, c.DisplayName)
 		for _, t := range tools {
 			if strings.TrimSpace(t.Name) == "" {
 				continue
@@ -118,6 +126,7 @@ func (h *hostTools) Tools(ctx context.Context, chatID int64) ([]toolDef, []strin
 	entry := toolCache{
 		at:     time.Now(),
 		conns:  conns,
+		broken: broken,
 		slugOf: make(map[string]string, len(all)),
 		bare:   make(map[string]string, len(all)),
 	}
@@ -148,7 +157,7 @@ func (h *hostTools) Tools(ctx context.Context, chatID int64) ([]toolDef, []strin
 		entry.bare[name] = o.tool.Name
 	}
 	h.remember(chatID, entry)
-	return entry.defs, entry.conns
+	return entry.defs, entry.conns, entry.broken
 }
 
 // Call routes one model tool call to the connector that advertised it. The
