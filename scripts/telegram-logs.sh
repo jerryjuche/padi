@@ -1,105 +1,105 @@
 #!/bin/sh
-# telegram-logs.sh - Show Telegram bot logs and events from padi VM/server
-# Run as root or with access to the padi user and Docker socket
+# telegram-logs.sh - one snapshot of the running padi stack.
 #
-# Usage: sudo sh telegram-logs.sh
-#        sh telegram-logs.sh (if running as padi user with docker group)
-
+#   sudo sh /srv/agent/src/scripts/telegram-logs.sh
+#
+# Prints: container state, the tail of the gateway log, every staged upload in
+# the workspaces, and which settings are present in deploy/.env. It never
+# prints a secret value, only whether a key is set (CONTRACT.md: secrets stay
+# in mode-600 files and out of logs).
 set -eu
 
+SRC=${AGENT_SRC:-/srv/agent/src}
+PU=${PADI_USER:-padi}
+ENVF=${PADI_ENV:-$SRC/deploy/.env}
+COMPOSE_FILE="$SRC/deploy/docker-compose.yml"
+
 echo "========================================="
-echo "  PADI Telegram Bot Logs & Events"
+echo "  PADI runtime snapshot"
 echo "========================================="
-echo ""
 
-# ---- 1. Check Docker and containers ----
-echo "--- Docker Status ---"
-if [ -S /var/run/docker.sock ] || [ -S /run/user/*/docker.sock ]; then
-  echo "Docker socket found"
-  docker ps --filter "name=padi-gateway" --filter "name=padi-router" --filter "name=padi-egress" --format "table {{.Name}}\t{{.Status}}" 2>/dev/null || echo "  (docker ps failed, checking via docker compose...)"
+# ---- docker socket (rootless first: that is how padi runs) ----
+SOCK=""
+PU_UID=$(id -u "$PU" 2>/dev/null || echo "")
+if [ -n "$PU_UID" ] && [ -S "/run/user/$PU_UID/docker.sock" ]; then
+  SOCK="/run/user/$PU_UID/docker.sock"
 else
-  echo "WARNING: No Docker socket accessible"
+  for candidate in /run/user/*/docker.sock /var/run/docker.sock; do
+    if [ -S "$candidate" ]; then
+      SOCK=$candidate
+      break
+    fi
+  done
 fi
-echo ""
 
-# ---- 2. Show docker compose status ----
-echo "--- Docker Compose Services ---"
-if [ -f deploy/docker-compose.yml ]; then
-  cd /workspace/chats/687b64b19c1561b2da5abaae/padi-repo
-  docker compose -f deploy/docker-compose.yml ps 2>/dev/null || echo "  (docker compose failed - containers may not be running)"
+if [ -z "$SOCK" ]; then
+  echo "WARNING: no Docker socket found; start padi with scripts/padi-bootstrap.sh" >&2
+  exit 1
+fi
+echo "socket:  $SOCK"
+
+if [ "$(id -u)" -eq 0 ] && [ -n "$PU_UID" ] && id -u "$PU" >/dev/null 2>&1; then
+  dk() { runuser -u "$PU" -- env DOCKER_HOST="unix://$SOCK" docker "$@"; }
 else
-  echo "  No deploy/docker-compose.yml found"
+  dk() { DOCKER_HOST="unix://$SOCK" docker "$@"; }
 fi
-echo ""
 
-# ---- 3. Show gateway container logs (Telegram poller) ----
-echo "--- Gateway Container Telegram Logs ---"
-if [ -S /var/run/docker.sock ] || [ -S /run/user/*/docker.sock ]; then
-  # Get the gateway container name/ID
-  GW_CONTAINER=$(docker ps -q -f name=padi-gateway 2>/dev/null) || GW_CONTAINER=""
-  if [ -n "$GW_CONTAINER" ]; then
-    # Show the last 50 lines of gateway logs (includes Telegram getUpdates, handle updates, etc.)
-    docker logs --tail 50 "$GW_CONTAINER" 2>/dev/null | head -100 || echo "  (could not retrieve logs)"
-  else
-    echo "  No gateway container running. Showing docker compose logs instead:"
-    docker compose -f deploy/docker-compose.yml logs gateway 2>/dev/null | tail -50 || echo "  (no gateway logs available)"
-  fi
+# ---- 1. containers ----
+echo ""
+echo "--- containers ---"
+if [ -f "$COMPOSE_FILE" ]; then
+  dk compose -f "$COMPOSE_FILE" ps 2>/dev/null || echo "  (compose ps failed)"
 else
-  echo "  (skip - no Docker socket)"
+  echo "  missing $COMPOSE_FILE"
 fi
-echo ""
 
-# ---- 4. Show .padi-inbox/ contents (staged Telegram photos) ----
-echo "--- .padi-inbox/ Quarantine Directory ---"
-PADI_INBOX="/srv/agent/.padi-inbox"
-if [ -d "$PADI_INBOX" ]; then
-  echo "Contents of $PADI_INBOX:"
-  ls -la "$PADI_INBOX" 2>/dev/null
-  # Count files
-  FILE_COUNT=$(find "$PADI_INBOX" -type f 2>/dev/null | wc -l)
-  echo "  Total files: $FILE_COUNT"
-  # Show recent files with sizes
-  if [ "$FILE_COUNT" -gt 0 ]; then
-    echo "  Recent files:"
-    find "$PADI_INBOX" -type f -printf "%T+ %f %s\n" 2>/dev/null | sort -r | head -10 | while read line; do
-      echo "    $line"
-    done
-  fi
+# ---- 2. gateway log ----
+echo ""
+echo "--- gateway log (last 60 lines) ---"
+if [ -f "$COMPOSE_FILE" ]; then
+  dk compose -f "$COMPOSE_FILE" logs --tail=60 gateway 2>/dev/null ||
+    echo "  (no gateway log yet)"
 else
-  # Check relative to current source
-  if [ -d ".padi-inbox" ]; then
-    echo "Contents of ./ .padi-inbox/:"
-    ls -la .padi-inbox/ 2>/dev/null
-    FILE_COUNT=$(find .padi-inbox -type f 2>/dev/null | wc -l)
-    echo "  Total files: $FILE_COUNT"
-  else
-    echo "  .padi-inbox/ not found (it is gitignored per CONTRACT.md §1.3)"
-  fi
+  echo "  (no compose file)"
 fi
-echo ""
 
-# ---- 5. Show deployment .env status ----
-echo "--- Deployment Configuration (.env) ---"
-ENVF="/srv/agent/deploy/.env"
+# ---- 3. staged uploads ----
+echo ""
+echo "--- staged uploads (.padi-inbox in each workspace) ---"
+found=0
+for inbox in /srv/agent/workspaces/*/*/.padi-inbox; do
+  [ -d "$inbox" ] || continue
+  found=1
+  echo "  $inbox"
+  ls -l "$inbox" 2>/dev/null | sed 's/^/    /'
+done
+if [ "$found" -eq 0 ]; then
+  echo "  none yet (a photo or document is staged here the first time one arrives"
+  echo "  while a repository is open)"
+fi
+
+# ---- 4. configuration presence (never values) ----
+echo ""
+echo "--- deploy/.env keys ---"
 if [ -f "$ENVF" ]; then
-  echo "Contents of $ENVF:"
-  grep -v '^#' "$ENVF" | grep -v '^$' || echo "  (file empty or only comments)"
-  # Check Telegram-specific vars
-  echo ""
-  echo "Telegram config check:"
-  grep -i 'TELEGRAM' "$ENVF" 2>/dev/null || echo "  (no TELEGRAM vars found)"
+  stat -c '  file: %n (%a, %U)' "$ENVF"
+  while IFS='=' read -r key value; do
+    case "$key" in
+      ''|'#'*) continue ;;
+    esac
+    if [ -n "$value" ]; then
+      echo "  $key = set"
+    else
+      echo "  $key = EMPTY"
+    fi
+  done < "$ENVF"
 else
-  echo "  No $ENVF found (run 'sudo sh scripts/padi-bootstrap.sh' to initialize)"
+  echo "  missing $ENVF (run scripts/padi-bootstrap.sh)"
 fi
-echo ""
 
-# ---- 6. Show netcheck isolation status ----
-echo "--- Network Isolation Check ---"
-if [ -f scripts/netcheck.sh ]; then
-  echo "Run 'sh scripts/netcheck.sh inside' to check network zones from inside a session container"
-fi
+# ---- 5. what to run next ----
 echo ""
-
-echo "========================================="
-echo "  End of Telegram Logs"
+echo "--- next steps ---"
+echo "  live gateway log:  sudo -u $PU env DOCKER_HOST=unix://$SOCK docker compose -f $COMPOSE_FILE logs -f --tail=50 gateway"
+echo "  vision model test: sudo sh $SRC/scripts/vision-smoke.sh"
 echo "========================================="

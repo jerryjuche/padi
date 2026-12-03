@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -261,7 +262,7 @@ func (h *Handler) chat(w http.ResponseWriter, r *http.Request) {
 				h.breakerFail(target.Provider, now)
 				h.setLastError(target.Provider, res.Outcome)
 				if attempt+1 >= h.cfg.Retry.Attempts {
-					reasons[target.Provider] = "retryable"
+					reasons[target.Provider] = retryableReason(res)
 					break
 				}
 				if err := h.clock.Sleep(r.Context(), h.cfg.Retry.Backoff); err != nil {
@@ -377,6 +378,17 @@ func hasImages(messages []struct {
 		}
 	}
 	return false
+}
+
+// retryableReason keeps the upstream status in the 503 body. Without it a
+// provider_exhausted response cannot be told apart from a timeout, which is the
+// difference between "the provider is down" and "first_byte_timeout is too low
+// for this model". Status 0 means the request never got a response at all.
+func retryableReason(res upstream.Result) string {
+	if res.Status > 0 {
+		return "retryable_" + strconv.Itoa(res.Status)
+	}
+	return "retryable_no_response"
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
