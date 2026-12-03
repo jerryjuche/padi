@@ -140,7 +140,7 @@ func (a *application) answerDocument(ctx context.Context, m telegram.Media, name
 			if prompt == "" {
 				prompt = textPrompt
 			}
-			answer, err := a.chatClient.Complete(ctx, a.buildDirectSystem(m.ChatID, ""), nil,
+			answer, err := a.chatClient.Complete(ctx, a.buildDirectSystem(ctx, m.ChatID, ""), nil,
 				prompt+"\n\n--- document: "+name+" ---\n"+text)
 			if err != nil {
 				log.Printf("gateway: document chat %s: %v", name, scrubForUser(err))
