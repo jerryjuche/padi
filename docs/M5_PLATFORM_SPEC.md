@@ -18,7 +18,9 @@ Every new capability follows a **Host-Brokered Capability Proxy** pattern, so se
    ├── 1. Telegram UX & hygiene: setMyCommands, MessageJanitor, setMessageReaction,
    │      pinChatMessage, protect_content, sendMediaGroup, sendDocument, sendPoll
    ├── 2. Encrypted connector vault (agent.connectors, AES-256-GCM):
-   │      GitHub device flow (no VM PAT/PEM) + OAuth 2.1/PKCE intake
+   │      GitHub device flow + OAuth 2.1/PKCE intake, plus optional
+   │      host-provided bearer tokens (GITHUB_MCP_TOKEN) for vendors whose
+   │      MCP endpoint rejects device-flow user tokens
    ├── 3. Internal MCP reverse proxy (http://gateway:8081/mcp/{slug}):
    │      injects decrypted auth headers, refreshes tokens, enforces ap: write gates
    └── 4. Brokered web research (http://gateway:8081/mcp/web, /research):
@@ -81,8 +83,13 @@ Published automatically at startup; a transient failure logs a warning and never
 ### B1. Schema (`sql/006_connectors.sql`)
 `agent.connectors` with `id`, `chat_id`, `slug`, `display_name`, `mcp_url`, `auth_type`, `scopes`, `enc_access_token`, `enc_refresh_token`, `expires_at`, `enabled`, timestamps, unique `(chat_id, slug)`, RLS enabled with no policies and grants revoked from `anon`/`authenticated`.
 
-### B2. GitHub device flow (zero PAT / zero PEM)
+### B2. GitHub device flow (no PAT typed into chat, no PEM in the vault)
 Public App `client_id` only. The card shows the 8-character code with a copy button and a link to `https://github.com/login/device`; a background poller exchanges it for an 8-hour `ghu_` token plus a 6-month `ghr_` refresh token, seals both, and edits the card to 🟢 connected. Expired access tokens refresh automatically through `grant_type=refresh_token`.
+
+### B2b. Host-provided token for GitHub's hosted MCP (2026-12-03)
+`https://api.githubcopilot.com/mcp/` answers a `ghu_` device-flow user token with **HTTP 400** and accepts a personal access token (verified: 200 with a PAT, 401 with none, 400 with a device-flow token). A vault-only design therefore had no working path to GitHub reads. `Service.Static` accepts bearer tokens supplied by the host environment (`connectors.github_token_env`, default `GITHUB_MCP_TOKEN`), merges them into `List` exactly like a stored connector and prefers them in `AccessToken`, while the token itself never enters the vault, a log line, a container or a model prompt. The PAT is deliberately read-only: clone, push and pull requests use the App installation token (`GITHUB_APP_*`), so write scope here would enlarge the blast radius around the approval gate without adding a capability. Writes are refused in a repo-free chat anyway.
+
+The same service also serves **repo-free chat**: the gateway lists every connected connector, calls `tools/list`, advertises only the tools that answered, runs reads inline and names any connector whose list failed instead of claiming nothing is connected. Disconnect writes `enabled=false` (a host token has no credential row to delete) and invalidates the per-chat tool cache; Connect re-enables the same flag without copying a host token into Postgres.
 
 ### B3. Registry and OAuth 2.1 / PKCE intake
 `config/connectors.yaml` pre-registers the official remote MCP servers (`github`, `supabase`, `canva`, `slack`, `gmail`) and accepts custom `slug`/`mcp_url` pairs. Host routes:
@@ -111,6 +118,9 @@ Stateless single POST endpoint per connector (`/mcp/{slug}`), `application/json`
 | CopyText/style buttons, media groups, documents, polls | Implemented | `internal/gateway/telegram/rich.go` |
 | Encrypted vault + schema + DB isolation | Implemented | `internal/gateway/connectors/vault.go`, `sql/006_connectors.sql`, `scripts/dbaccess_test.sh` |
 | GitHub device flow with refresh | Implemented | `internal/gateway/connectors/github.go` |
+| Host-provided GitHub MCP PAT (`GITHUB_MCP_TOKEN`), merged into the connector list | Implemented; required for GitHub reads because the hosted MCP rejects device-flow tokens with HTTP 400 | `internal/gateway/connectors/service.go`, `cmd/gateway/m5.go` |
+| Repo-free chat tool loop (read inline, write refused, broken connectors named) | Implemented | `cmd/gateway/directchat.go`, `cmd/gateway/toolbox.go` |
+| Disconnect disables instead of deleting, and clears the tool cache | Implemented | `internal/gateway/connectors/store.go`, `cmd/gateway/m5.go` |
 | OAuth 2.1 + PKCE intake and callback routes | Implemented, requires `connectors.public_base_url` and a provider `client_id` | `internal/gateway/connectors/oauth.go`, `cmd/gateway/m5.go` |
 | MCP hub `/mcp/{slug}` with write gate | Implemented | `internal/gateway/mcp/server.go`, `cmd/gateway/m5.go` |
 | Web research MCP + `/research` | Implemented, requires `research.egress_url` and the search provider | `internal/gateway/research/client.go`, `cmd/gateway/m5.go` |

@@ -1877,3 +1877,38 @@ Running and reachable from Telegram: the router, model and Telegram paths work, 
 
 If the NVIDIA key turns out not to have access to `nvidia/nemotron-3.5-bolt-e4b`, the failure will be a provider error at the router, not a clone error; §14.4 has the model switch. VM-only drills from `docs/decisions.md` (keepalive floor, 256 MB OOM, rclone upload, Caddy TLS, monitors) remain open and are still the M0 gate.
 
+---
+
+## 34. Repo questions in chat, the GitHub MCP token, and a disconnect that sticks (2026-12-04)
+
+### What the phone showed
+
+Asked what the `padi` repository is about, chat answered that it could not read repositories and pointed at `/connector`, even though the gateway had a connector for GitHub. Three separate faults were behind that single sentence:
+
+1. The refusal came from the direct-chat system prompt, not from an `activeRepo` check. Nothing in the repo-free path ever tried the connected tools, so the model was told a capability story instead of being handed the tools.
+2. The connector token was a GitHub App **device-flow user token**, and `https://api.githubcopilot.com/mcp/` answers that token type with **HTTP 400**. Live check: `200` with a PAT, `401` with nothing, `400` with the device-flow token. Only the vendor's own response body explained it, and the error used to drop that body.
+3. Tapping **Disconnect** did nothing visible: the host supplies `GITHUB_MCP_TOKEN` from `deploy/.env`, which has no row in `agent.connectors`, so deleting the row deleted nothing and the next `/connector` showed GitHub 🟢 again.
+
+### What changed
+
+- **Host tool loop for repo-free chat** (`c4ead70`): `directToolTurn` advertises the owner's connector tools through the router, runs reads immediately and refuses writes with an offer to open a workspace. `directToolsBrief` states exactly which tools exist this turn, so the model can no longer claim it cannot read a repository when a read tool is one call away.
+- **Broken connectors are named** (`885253b`): `Tools` returns the connectors that answered and the ones that failed to list tools, and chat says which one needs reconnecting instead of "nothing is connected".
+- **Host PAT for the GitHub MCP** (`2228f6e`): `connectors.Service.Static` merges a host-provided bearer token into `List` and prefers it in `AccessToken`; `GITHUB_MCP_TOKEN` is wired through `config/gateway.yaml` (`connectors.github_token_env`), `cmd/gateway/m5.go` and `deploy/docker-compose.yml`. Non-2xx vendor errors now carry the vendor's body.
+- **Disconnect writes a row instead of deleting one** (`52ada3f`): `Store.Disable` keeps the connector with `enabled=false` and clears the sealed tokens, `List`/`AccessToken` skip disabled slugs (including host tokens), and `hostTools.Invalidate` drops the five-minute tool cache so the change lands on the next turn.
+- **Connect re-enables a host token** (`06cc92c`): tapping Connect on a connector whose token lives in the environment flips `enabled` back through `Store.Enable` and never copies the PAT into Postgres.
+
+### Evidence
+
+```bash
+$ gofmt -l cmd internal                      # no output
+$ GOPROXY=off go vet ./...                   # no output
+$ GOPROXY=off go test -count=1 ./...         # all packages ok, incl. the new
+                                             # TestDisconnectedStaticConnectorStaysOff
+$ git push (Git Data API)                    # main 3029326 -> a4320c96a8, tree match
+                                             # development 5f39313 -> 23087a819e, tree match
+```
+
+### Still VM-side
+
+Nothing here was exercised against the live gateway from the agent host: no Docker, Postgres or Telegram exists in that sandbox. The owner's steps are the App triple (README §8.8), a read-only `GITHUB_MCP_TOKEN`, the PEM placed as `padi:padi` mode 600 (Runbook 6), then `sudo BRANCH=main sh /srv/agent/src/scripts/padi-bootstrap.sh`. Expected after the rebuild: `/connector` shows GitHub 🟢 **BEARER_TOKEN**, a repo question is answered from the MCP without a clone, Disconnect turns it ⚪ and keeps it ⚪, and Connect brings it back without a device code. The old VM PAT used for the private clone should be revoked; Runbook 7 lists the log lines that say which credential is wrong.
+

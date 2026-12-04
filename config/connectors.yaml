@@ -4,7 +4,15 @@
 # auth_type:
 #   device_flow  - GitHub App user-to-server device flow (no PAT, no PEM key)
 #   oauth2_pkce  - OAuth 2.1 authorization code + PKCE S256
-#   bearer_token - static API key, entered through the one-time HTTPS form
+#   bearer_token - static API key: either entered through the one-time HTTPS
+#                  form, or supplied by the host environment as a connector
+#                  static token (GITHUB_MCP_TOKEN).
+#
+# GitHub's hosted MCP server accepts a personal access token and answers a
+# device-flow user token with HTTP 400, so a host-provided read-only PAT is what
+# makes GitHub reads work in chat (README 8.8). The device_flow entry below is
+# kept because it is still the correct flow for other providers and for the
+# App's own user authorisation.
 #
 # Entries here replace the built-in defaults with the same slug. A provider with
 # an empty mcp_url stays visible in /connector but cannot be used yet.

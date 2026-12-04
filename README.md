@@ -28,6 +28,8 @@ If you are an AI assistant helping build this repo, read this section, then Sect
 
 **What this is.** A single-user system that lets Jerry direct real coding work from a phone. Messages arrive by Telegram or a web chat. An agent (OpenCode, running headless) works inside an isolated container on a dedicated VM: it clones a repo, edits files, runs commands, verifies the result, and hands back a branch, a pull request and optionally a live preview link.
 
+**Chat does not need a clone.** A repository question or a connected-app lookup is answered on the gateway itself: it lists the owner's MCP connectors, runs read-only tools inline and refuses writes with an offer to open a workspace (§8.8A). GitHub reads use a read-only host PAT (`GITHUB_MCP_TOKEN`) because GitHub's hosted MCP rejects App device-flow tokens; clone, push and pull requests use the GitHub App installation token (§8.8). Three credentials, three jobs.
+
 **Programs we write:**
 
 | Program | Language | One-line job |
@@ -355,7 +357,9 @@ This section defines the agent's world. The gateway enforces it; `AGENTS.md` and
 /srv/agent/
   config/            # router.yaml, gateway.yaml, policies.yaml, egress.yaml           (root:root, 644)
   secrets/           # env files, GitHub App key, key_seal.key; never mounted into containers,
-                     # never backed up automatically                                    (root:root, 600)
+                     # never backed up automatically                       (padi:padi, dir 700, files 600)
+                     # github-app.pem must be owned by padi: the gateway runs as container uid 0,
+                     # which is the padi host user under the rootless daemon.
   state/             # keepalive.json, nightly.json (small status files the gateway reads)
   cache/
     repos/<owner>__<name>.git      # gateway-owned bare cache, full history; the agent never sees it
@@ -1211,17 +1215,65 @@ data: {"seq":142,"type":"token","data":{"text":"…"}}
 - **Buttons:** `callback_data` has a small size limit, so store the full approval details server-side and put only a short approval ID in the button. Always answer the callback query to clear the spinner. Expired approvals respond with "expired".
 - **Command safety:** `/lockdown`, `/logout_all` and approvals work only from the allowlisted ID in a private chat.
 
-### 8.8 GitHub App setup
+### 8.8 GitHub App setup and the three GitHub credentials
 
-Use a **GitHub App**, not a personal access token.
+Three credentials, three jobs. None can do another's work, and none is mounted into a session container.
+
+| Credential | Lives in | What it is for | What it cannot do |
+|---|---|---|---|
+| App private key + `GITHUB_APP_ID` + `GITHUB_APP_INSTALLATION_ID` | `/srv/agent/secrets/github-app.pem` and `deploy/.env` (gateway only) | mint a short-lived **installation token** to clone, push an `agent/*` branch and open a pull request | nothing at all until the App is installed on the repository |
+| `GITHUB_MCP_TOKEN` (fine-grained PAT: **Contents: read**, **Metadata: read**) | gateway environment only (`deploy/.env`) | call GitHub's hosted MCP server for reads during a repo-free chat | cannot push or write; write tools are refused in chat anyway |
+| `/srv/agent/secrets/github-pat` (fine-grained PAT: **Contents: read**) | the `padi` host user, read by a git credential helper | let the VM pull this repository when it is private | clone that token's scope only |
+
+**Why repo reads need a PAT.** GitHub's hosted MCP endpoint `https://api.githubcopilot.com/mcp/` accepts a personal access token and answers a GitHub App *user* token (device flow) with **HTTP 400**. Verified live on 2026-12-03: `200` with a PAT, `401` with no token, `400` with a device-flow token. `/connector connect github` still runs the device flow for completeness, but `GITHUB_MCP_TOKEN` is what makes GitHub reads work; without it the tools list fails and chat says the connection needs reconnecting.
+
+**The App (clone, push, pull request).**
 
 1. Create the App under Jerry's account. Repository permissions: **Contents: read and write**, **Pull requests: read and write**, **Metadata: read**. Grant **no** Actions, Workflows or Administration permission. Without the workflows permission, GitHub rejects pushes that modify `.github/workflows`, which backs up the protected-path rule.
-2. Install it on **selected repositories only**; that list is the repo allowlist.
-3. Store the App private key in `/srv/agent/secrets` (mode 600, owned by the padi user) and point `GITHUB_APP_PRIVATE_KEY_PATH` at the file, never at its contents. The gateway signs a short-lived JWT, exchanges it for an **installation token** (valid about an hour), and where possible scopes that token to the single repo and permissions needed for the task. Compose passes `GITHUB_APP_ID` and `GITHUB_APP_INSTALLATION_ID` and fixes the key mount at `/srv/agent/secrets/github-app.pem`; all three must be set before any repo task can clone. The router and model keys are deliberately absent: a plain chat reply needs no App at all.
-4. Tokens are used per command (for example via an HTTP header for that one `git` invocation) and are never written to `.git/config`, images, logs or the container.
-5. **Branch protection on every allowlisted repo's default branch:** require pull requests, block force pushes. This is a second line of defense independent of our code.
-6. PR template filled by the gateway: summary, files changed, verification result, preview link, "created by sandbox-agent".
-7. Rotate the private key on a schedule and whenever the VM is rebuilt.
+2. Copy the **App ID** from the App's settings page (not the client id, not the client secret).
+3. **Install** the App on **selected repositories only**; that list is the repo allowlist. The **installation ID** is the number in `https://github.com/settings/installations/<id>` after installing.
+4. In the App settings, **Generate a private key**. GitHub downloads it once; there is no second copy.
+5. Put the key where Compose expects it. The path is fixed at `/srv/agent/secrets/github-app.pem` and the file must be owned by `padi` with mode 600, because the container runs as uid 0 inside a rootless daemon, which is the `padi` host user:
+   ```bash
+   sudo sh -c '
+     install -d -o padi -g padi -m 700 /srv/agent/secrets
+     install -o padi -g padi -m 600 /home/ubuntu/github-app.pem /srv/agent/secrets/github-app.pem
+     chown -R padi:padi /srv/agent/secrets
+     head -1 /srv/agent/secrets/github-app.pem; wc -l < /srv/agent/secrets/github-app.pem'
+   ```
+   Expect `-----BEGIN RSA PRIVATE KEY-----` and about 28 lines (PKCS#8, `BEGIN PRIVATE KEY`, also works). An empty first line means a truncated copy.
+6. Add both IDs to `deploy/.env` (mode 600, owned by `padi`) and rebuild:
+   ```
+   GITHUB_APP_ID=<app id>
+   GITHUB_APP_INSTALLATION_ID=<installation id>
+   ```
+   ```bash
+   sudo BRANCH=main sh /srv/agent/src/scripts/padi-bootstrap.sh
+   ```
+   Missing any of the three fails **only** repo tasks, with `gitops: GitHub App env not set`; plain chat keeps working. Runbook 5 in `docs/runbooks.md` covers the triage.
+7. The gateway signs a short-lived JWT, exchanges it for an installation token (valid about an hour), and scopes that token to the single repo and permissions needed for the task. Tokens are used per git command through environment-supplied config (`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`) and are never written to `.git/config`, images, logs or the container.
+8. **Branch protection on every allowlisted repo's default branch:** require pull requests, block force pushes. This is a second line of defense independent of our code.
+9. PR template filled by the gateway: summary, files changed, verification result, preview link, "created by sandbox-agent".
+10. Rotate the private key on a schedule and whenever the VM is rebuilt.
+
+**The read PAT (`GITHUB_MCP_TOKEN`).** Create a fine-grained token limited to the repositories you want chat to read, with **Contents: read** and **Metadata: read** and nothing else. Add one line to `deploy/.env`:
+
+```
+GITHUB_MCP_TOKEN=github_pat_...
+```
+
+Then rebuild. The token is merged into the connector list as if it were stored in the vault, so `/connector` shows GitHub 🟢 **BEARER_TOKEN** and chat can read repositories with no clone and no container. It is never sealed into `agent.connectors`, never logged, and never reaches a session container or the model. The static token always wins over a stored one, and `GITHUB_MCP_TOKEN` is the env-var name (`connectors.github_token_env` in `config/gateway.yaml`) — the value itself is never in a YAML file.
+
+### 8.8A Connected tools (MCP) and repo-free chat
+
+Chat does not need a clone to read a repository or call a connected app. Every turn the gateway lists the owner's connectors, asks each vendor for its tool list, and hands the model only the tools that actually answered (`hostTools` in `cmd/gateway/toolbox.go`, cached for five minutes per chat).
+
+- **Reads run immediately.** File reads, issue lookups, search and similar tools execute inside the gateway turn and their output is fed back to the model.
+- **Writes are refused in a repo-free chat.** A mutating vendor tool pauses on a one-tap `ap:` approval card; approving it in chat still does not execute it. Real edits, tests, builds, commits and pushes need a workspace, which is why the refusal offers the clone button instead of pretending the write happened.
+- **A broken connector is named, not hidden.** If a connector is connected but its `tools/list` fails (expired token, rejected endpoint), chat says which one and points at `/connector`. The tool is never advertised, so the model cannot claim a capability the gateway cannot deliver.
+- **`/connector`** lists every registry entry with 🟢/⚪ and one tap to connect or disconnect. `disconnect` writes `enabled=false` on the connector row (the token bytes are cleared) and drops the cached tool list, so the change lands on the very next turn; a host-provided token is switched off the same way even though it has no stored credential. Tapping **Connect** on a host-token connector flips it back on without copying the token into the database.
+- **No connector vault, no tools.** With `PADI_CONNECTOR_MASTER_KEY` unset the vault is disabled and chat says so in one line; the rest of the gateway is unaffected.
+- **Tokens stay on the gateway.** The model never sees a vendor token, a private key or a vault key; only tool names, arguments and results cross the boundary.
 
 ### 8.9 Web UI (Next.js, TypeScript, Tailwind)
 
@@ -1663,6 +1715,9 @@ services:
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_INSTALLATION_ID: ${GITHUB_APP_INSTALLATION_ID:-${GITHUB_INSTALLATION_ID:-}}
       GITHUB_APP_PRIVATE_KEY_PATH: /srv/agent/secrets/github-app.pem
+      PADI_CONNECTOR_MASTER_KEY: ${PADI_CONNECTOR_MASTER_KEY:-}
+      GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
+      GITHUB_MCP_TOKEN: ${GITHUB_MCP_TOKEN:-}
     # Rootless shared-host: 0:0 is the padi host user inside the namespace (11.1A).
     user: "${PADI_UID:-65532}:${PADI_GID:-65532}"
     volumes:
@@ -1736,7 +1791,11 @@ The dangerous consumers are session containers, because installs, builds and tes
 | `UI_ORIGIN`, `COOKIE_DOMAIN` | gateway | Origin check and cookie scope |
 | `DATABASE_URL` | gateway | Postgres connection (role `agent_gateway`) |
 | `ROUTER_DATABASE_URL` | router | Postgres connection (role `agent_router`, insert-only) |
-| `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH` | gateway | Mint installation tokens |
+| `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH` | gateway | Mint installation tokens (clone, push, pull request) |
+| `GITHUB_MCP_TOKEN` | gateway | Fine-grained, read-only PAT for GitHub's hosted MCP server; device-flow tokens are rejected there with HTTP 400 (8.8, 8.8A) |
+| `PADI_CONNECTOR_MASTER_KEY` | gateway | 32-byte AES-256-GCM key for the connector vault; empty disables `/connector` tools without affecting chat |
+| `GITHUB_OAUTH_CLIENT_ID` | gateway | Public App client id for the device flow; not a secret |
+| `PADI_UID`, `PADI_GID` | Compose (bootstrap sets them) | Container uid/gid; `0:0` for a rootless socket under `/run/user/*`, host uid otherwise |
 | `PUBLIC_BASE_URL` | gateway | Links in chat |
 | `KEY_SEAL_KEY_PATH` | gateway | 32-byte AES key file used to seal user API keys |
 | `ROUTER_ADMIN_TOKEN` | router, gateway | Admin endpoint auth (key push); never given to session containers |

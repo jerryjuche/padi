@@ -35,7 +35,7 @@ sudo bash /srv/agent/src/scripts/rebuild.sh
 
 ```
 
-4. Re-create `/srv/agent/secrets/` (`chmod 700` dir, `chmod 600` files) from your password manager (`gateway.env`, `router.env`, `egress.env`, `github-app.pem`, `key_seal.key`, `preview_signing.key`).
+4. Re-create `/srv/agent/secrets/` owned by `padi` (`chown -R padi:padi`, `chmod 700` dir, `chmod 600` files) from your password manager (`gateway.env`, `router.env`, `egress.env`, `github-app.pem`, `key_seal.key`, `preview_signing.key`). `github-app.pem` must stay `padi`-owned: the gateway runs as container uid 0, which maps to the `padi` host user, so a root-owned 600 file is unreadable to it. Runbook 6 has the copy recipe.
 
 5. Start services and verify end-to-end health:
 ```bash
@@ -87,7 +87,7 @@ Use when padi runs beside another service on the same VM: padi gets its own user
      '!f(){ echo username=x-access-token; echo password=$(cat /srv/agent/secrets/github-pat); }; f'
    ```
    The token stays out of the clone URL and shell history. Use `BRANCH=development REPO=<url> sudo -E sh /tmp/padi-bootstrap.sh` to override.
-2. As the padi user, fill `deploy/.env` (never paste secrets into chat; keep the file 600): `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `ROUTER_TOKEN`, `NVIDIA_API_KEY`, and later `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID`.
+2. As the padi user, fill `deploy/.env` (never paste secrets into chat; keep the file 600): `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `ROUTER_TOKEN`, `NVIDIA_API_KEY`, then `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` for clone and push, `GITHUB_MCP_TOKEN` (read-only PAT) for GitHub tools in chat, and `PADI_CONNECTOR_MASTER_KEY` for the connector vault. The key file itself goes to `/srv/agent/secrets/github-app.pem` (Runbook 6); only its path is fixed in Compose.
 3. Re-run the bootstrap after editing `.env`; it restarts padi's stack and leaves the other service alone. Never start the `caddy` compose service on this host: ports 80/443 belong to the other app.
 
 Triage for the failures seen on first bring-up:
@@ -99,6 +99,9 @@ Triage for the failures seen on first bring-up:
 | `chat status 401 ... unauthorized` | the router requires `ROUTER_TOKEN`, but Compose passed it only to the gateway and egress-proxy | `ROUTER_TOKEN: ${ROUTER_TOKEN}` in the router environment |
 | `gitops: GitHub App env not set (GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID, GITHUB_APP_PRIVATE_KEY_PATH)` | a plain chat reply never clones; only a repo task needs App credentials | create the App (README §8.8), `sudo install -o padi -g padi -m 600 github-app.pem /srv/agent/secrets/github-app.pem`, add both IDs to `deploy/.env`, restart `gateway` |
 | `fatal: detected dubious ownership in repository` | git runs as root against a tree owned by padi | run it through `runuser -u padi -- ...`, as the bootstrap does |
+| `Permission denied` on `/srv/agent/secrets` (or on the `cd` into it) | the directory is mode 700 and owned by `padi`, so any other login (root web console, `ubuntu`, an SFTP user) is refused | use `sudo` for that path, or `sudo -u padi -i`; never `chmod 755` the directory. Runbook 6 has the copy recipe |
+| `/connector` shows GitHub 🟢 again right after tapping **Disconnect** | on builds before 2026-12-04 the tap deleted a vault row, and the host's `GITHUB_MCP_TOKEN` put the connector straight back | update to `main` and rebuild. The tap now writes `enabled=false` and drops the cached tool list |
+| GitHub is connected but chat answers "needs reconnecting in /connector" | the hosted MCP rejected the token: `api.githubcopilot.com/mcp/` answers a device-flow user token with **HTTP 400** | set `GITHUB_MCP_TOKEN` to a fine-grained PAT (**Contents: read**, **Metadata: read**), rebuild, then `/connector` shows GitHub 🟢 **BEARER_TOKEN**. Runbook 7 |
 
 Two Telegram gotchas: a message that already failed keeps its idempotency key (`tg-CHATID-MESSAGEID`), so resending identical text answers "I already handled that message" — send new wording; and the bot looks silent when `agent.telegram_state.last_update_id` is ahead of real update IDs (reset it to `0`).
 
@@ -111,3 +114,54 @@ sudo -u padi env DOCKER_HOST=unix:///run/user/1002/docker.sock \
 ```
 
 Expected: `gateway: ready (chat=..., build=..., plan=..., network=agent-session-net)` with no `401`; `docker ps` shows only padi's own containers.
+
+## 6. Putting a secret file in place from a phone (no upload, no SFTP)
+
+Use when `GITHUB_APP_PRIVATE_KEY_PATH` has nothing behind it. `/srv/agent/secrets` is deliberately mode 700 owned by `padi`, so a root web console, the `ubuntu` login or an SFTP client is refused — that is the rule working, not a broken upload. Two supported routes, both run with `sudo`:
+
+1. Copy from a file that is already on the VM (a download in another user's home):
+   ```bash
+   sudo sh -c '
+     install -d -o padi -g padi -m 700 /srv/agent/secrets
+     install -o padi -g padi -m 600 /home/ubuntu/github-app.pem /srv/agent/secrets/github-app.pem
+     chown -R padi:padi /srv/agent/secrets
+     head -1 /srv/agent/secrets/github-app.pem; wc -l < /srv/agent/secrets/github-app.pem'
+   ```
+2. Paste the key text straight into the shell (nothing is uploaded):
+   ```bash
+   sudo tee /srv/agent/secrets/github-app.pem >/dev/null <<'PEM'
+   -----BEGIN RSA PRIVATE KEY-----
+   ... paste here ...
+   PEM
+   sudo chown padi:padi /srv/agent/secrets/github-app.pem
+   sudo chmod 600 /srv/agent/secrets/github-app.pem
+   ```
+   If the phone's SSH client mangles multi-line paste, base64 is one line:
+   ```bash
+   echo 'BASE64_ONE_LINE' | sudo base64 -d | sudo tee /srv/agent/secrets/github-app.pem >/dev/null \
+     && sudo chown padi:padi /srv/agent/secrets/github-app.pem \
+     && sudo chmod 600 /srv/agent/secrets/github-app.pem \
+     && sudo head -1 /srv/agent/secrets/github-app.pem
+   ```
+   Only produce the base64 locally (Termux, a text editor). Never run a private key through an online converter.
+
+Verify: first line `-----BEGIN RSA PRIVATE KEY-----` (or `BEGIN PRIVATE KEY`) and about 28 lines. Then add `GITHUB_APP_ID` and `GITHUB_APP_INSTALLATION_ID` to `deploy/.env` and re-run the bootstrap.
+
+## 7. GitHub tools in chat: which credential to check
+
+Use when `/connector` shows GitHub connected but a repository question is refused, or when tools fail with a vendor error. The gateway log now carries the vendor's response body, so the first line usually names the cause:
+
+```bash
+sudo -u padi env DOCKER_HOST=unix:///run/user/$(id -u padi)/docker.sock \
+  docker compose -f /srv/agent/src/deploy/docker-compose.yml logs --tail=40 gateway \
+  | grep -i github
+```
+
+| Log line | Meaning | Fix |
+|---|---|---|
+| `github tools/list: connectors: github HTTP 400 ...` | the connector holds a device-flow user token, which the hosted MCP rejects | set `GITHUB_MCP_TOKEN` to a read-only PAT and rebuild (README §8.8) |
+| `github tools/list: connectors: github HTTP 401 ...` | the PAT is missing, revoked or expired | issue a new fine-grained PAT, update `deploy/.env`, rebuild |
+| `github tools/list: connectors: github MCP endpoint is empty` | the registry entry has no `mcp_url` | restore `https://api.githubcopilot.com/mcp/` in `config/connectors.yaml` |
+| `gitops: GitHub App env not set` | a repo task tried to clone without the App triple | Runbook 5: App key plus both IDs. Chat reads do not need it |
+
+Check which reads are live: send `/connector` (GitHub 🟢 **BEARER_TOKEN** means the host PAT is loaded), then ask `read jerryjuche/padi, what is the project about`. That path clones nothing and runs no container; only edits, tests, builds and pushes open a workspace. The MCP token is read-only on purpose — pushes use the App installation token, so widening the PAT would add blast radius without adding capability.
