@@ -415,7 +415,18 @@ func (a *application) sendConnectorCard(ctx context.Context, chatID int64) error
 	for _, entry := range rt.registry.List() {
 		c, ok := connected[entry.Slug]
 		if ok {
-			b.WriteString("🟢 <b>" + html.EscapeString(entry.DisplayName) + "</b> — " + html.EscapeString(strings.ToUpper(c.AuthType)) + "\n")
+			// A stored or host-provided token is not proof of a working
+			// connection: the vendor can reject it. Ask for the tool list and
+			// show the answer, so a ⚠️ on the phone carries the real reason
+			// instead of a green dot over a dead token.
+			healthy, detail := connectorHealth(ctx, rt.connectors, chatID, entry.Slug)
+			icon := "🟢"
+			line := " — " + html.EscapeString(strings.ToUpper(c.AuthType)) + " · " + html.EscapeString(detail)
+			if !healthy {
+				icon = "⚠️"
+				line = " — " + html.EscapeString(detail)
+			}
+			b.WriteString(icon + " <b>" + html.EscapeString(entry.DisplayName) + "</b>" + line + "\n")
 			rows = append(rows, []telegram.InlineButton{{
 				Text: "Disconnect " + entry.DisplayName, CallbackData: "cn:d:" + entry.Slug, Style: "danger",
 			}})
@@ -426,11 +437,28 @@ func (a *application) sendConnectorCard(ctx context.Context, chatID int64) error
 			Text: "Connect " + entry.DisplayName, CallbackData: "cn:c:" + entry.Slug, Style: "success",
 		}})
 	}
-	b.WriteString("\n<b>Commands</b>\n• /connector connect github — device flow, no PAT needed\n" +
+	b.WriteString("\n<b>Commands</b>\n• /connector connect github — device flow; GitHub reads still need GITHUB_MCP_TOKEN\n" +
 		"• If GitHub tools still fail, set GITHUB_MCP_TOKEN to a PAT in deploy/.env: its MCP server rejects device-flow tokens.\n" +
 		"• /connector add &lt;slug&gt; &lt;url&gt; — register a remote MCP\n")
 	_, err := a.tg.SendMessageKeyboard(ctx, chatID, b.String(), rows)
 	return err
+}
+
+// connectorHealth asks the vendor for its tool list. A connected credential is
+// only useful if that call works, and the failure text is the owner's best clue
+// (GitHub, for example, answers 400 rather than 401 for a token type it cannot
+// use). Errors are trimmed to one readable line and never include the token.
+func connectorHealth(ctx context.Context, svc *connectors.Service, chatID int64, slug string) (bool, string) {
+	if svc == nil {
+		return false, "connectors are disabled on this gateway"
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	tools, err := svc.ListTools(callCtx, chatID, slug)
+	if err != nil {
+		return false, clipText(scrubForUser(err), 160)
+	}
+	return true, fmt.Sprintf("%d tools", len(tools))
 }
 
 func (a *application) disconnectConnector(ctx context.Context, chatID int64, slug string) error {
