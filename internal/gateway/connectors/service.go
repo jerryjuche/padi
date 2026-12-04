@@ -95,40 +95,53 @@ func (s *Service) List(ctx context.Context, chatID int64) ([]Connector, error) {
 	if s == nil {
 		return nil, errors.New("connectors: not configured")
 	}
-	var out []Connector
+	var stored []Connector
+	var disabled map[string]bool
 	if s.Ready() {
-		stored, err := s.Store.List(ctx, chatID)
+		var err error
+		stored, err = s.Store.List(ctx, chatID)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, stored...)
+		disabled, err = s.Store.Disabled(ctx, chatID)
+		if err != nil {
+			return nil, err
+		}
 	} else if len(s.Static) == 0 {
 		return nil, errors.New("connectors: vault is not configured")
 	}
+	return mergeStatic(stored, disabled, s.Static, s.Registry), nil
+}
+
+// mergeStatic adds the host-provided tokens to the stored connectors. A slug
+// the owner disconnected is skipped: its token lives in the host environment,
+// so deleting the row alone would put it straight back on the next list.
+func mergeStatic(stored []Connector, disabled map[string]bool, static map[string]string, reg *Registry) []Connector {
+	out := append([]Connector(nil), stored...)
 	seen := make(map[string]bool, len(out))
 	for _, c := range out {
 		seen[c.Slug] = true
 	}
-	slugs := make([]string, 0, len(s.Static))
-	for slug := range s.Static {
+	slugs := make([]string, 0, len(static))
+	for slug := range static {
 		slugs = append(slugs, slug)
 	}
 	sort.Strings(slugs)
 	for _, slug := range slugs {
-		if seen[slug] {
+		if seen[slug] || disabled[slug] {
 			continue
 		}
-		out = append(out, s.staticConnector(slug))
+		out = append(out, staticConnector(slug, reg))
 	}
-	return out, nil
+	return out
 }
 
 // staticConnector describes a connector authenticated by the host environment.
 // The registry supplies its display name and endpoint.
-func (s *Service) staticConnector(slug string) Connector {
+func staticConnector(slug string, reg *Registry) Connector {
 	c := Connector{Slug: slug, AuthType: AuthBearer, DisplayName: strings.ToUpper(slug[:1]) + slug[1:]}
-	if s != nil && s.Registry != nil {
-		if e, ok := s.Registry.Get(slug); ok {
+	if reg != nil {
+		if e, ok := reg.Get(slug); ok {
 			if e.DisplayName != "" {
 				c.DisplayName = e.DisplayName
 			}
@@ -138,12 +151,22 @@ func (s *Service) staticConnector(slug string) Connector {
 	return c
 }
 
-// Disconnect forgets one connector.
+// staticConnector keeps the method shape for the access-token path.
+func (s *Service) staticConnector(slug string) Connector {
+	if s == nil {
+		return staticConnector(slug, nil)
+	}
+	return staticConnector(slug, s.Registry)
+}
+
+// Disconnect switches one connector off for this chat. A host-provided token
+// has no row to delete, so it is marked disabled instead; otherwise the same
+// token reappears on the next /connector and the disconnect looks ignored.
 func (s *Service) Disconnect(ctx context.Context, chatID int64, slug string) error {
 	if !s.Ready() {
 		return errors.New("connectors: vault is not configured")
 	}
-	return s.Store.Delete(ctx, chatID, slug)
+	return s.Store.Disable(ctx, chatID, slug)
 }
 
 // AccessToken returns a usable plaintext token, refreshing it in place when it
@@ -153,6 +176,15 @@ func (s *Service) AccessToken(ctx context.Context, chatID int64, slug string) (C
 		return Connector{}, "", errors.New("connectors: not configured")
 	}
 	if token := strings.TrimSpace(s.Static[slug]); token != "" {
+		if s.Ready() {
+			off, err := s.Store.Disabled(ctx, chatID)
+			if err != nil {
+				return Connector{}, "", err
+			}
+			if off[slug] {
+				return Connector{}, "", fmt.Errorf("connectors: %s is disconnected", slug)
+			}
+		}
 		return s.staticConnector(slug), token, nil
 	}
 	if !s.Ready() {

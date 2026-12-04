@@ -199,6 +199,17 @@ func (h *hostTools) cached(chatID int64) (toolCache, bool) {
 	return entry, true
 }
 
+// Invalidate drops one chat's cached tool list. A connect or a disconnect has
+// to show up on the next turn, not after the 5-minute cache expires.
+func (h *hostTools) Invalidate(chatID int64) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.cache, chatID)
+}
+
 func (h *hostTools) remember(chatID int64, entry toolCache) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

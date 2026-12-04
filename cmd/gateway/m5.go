@@ -46,6 +46,9 @@ type m5Runtime struct {
 	states     *connectors.States
 	server     *mcp.Server
 	http       *http.Server
+	// tools is the same host-side tool provider direct chat uses; the OAuth
+	// callback invalidates it after a token is stored.
+	tools *hostTools
 }
 
 func newM5Runtime(ctx context.Context, cfg Config, dsn, routerToken string, tg *telegram.Client) *m5Runtime {
@@ -132,7 +135,9 @@ func (rt *m5Runtime) wire(a *application) {
 		rt.server.Backend = rt.connectors
 		// The same credentials serve repo-free chat, so reading a repository
 		// or an app needs no container.
-		a.tools = &hostTools{svc: rt.connectors}
+		hosted := &hostTools{svc: rt.connectors}
+		a.tools = hosted
+		rt.tools = hosted
 	}
 	rt.server.Gate = a.mcpGate
 	rt.server.ChatFor = a.chatForTask
@@ -433,7 +438,16 @@ func (a *application) disconnectConnector(ctx context.Context, chatID int64, slu
 	if err := rt.connectors.Disconnect(ctx, chatID, slug); err != nil {
 		return a.reply(ctx, chatID, "I could not disconnect that connector.")
 	}
-	return a.reply(ctx, chatID, "Disconnected "+slug+". The stored tokens were deleted.")
+	a.forgetTools(chatID)
+	return a.reply(ctx, chatID, "Disconnected "+slug+". Its stored tokens were deleted and its tools are gone from chat.")
+}
+
+// forgetTools drops the cached tool list so a connect or disconnect is visible
+// on the very next turn instead of after the cache TTL.
+func (a *application) forgetTools(chatID int64) {
+	if hosted, ok := a.tools.(*hostTools); ok {
+		hosted.Invalidate(chatID)
+	}
 }
 
 func (a *application) connectConnector(ctx context.Context, chatID int64, slug string) error {
@@ -541,6 +555,7 @@ func (a *application) pollGitHubDevice(chatID, msgID int64, code connectors.Devi
 			a.editCard(ctx, chatID, msgID, "❌ GitHub authorised, but the token could not be stored.", nil)
 			return
 		}
+		a.forgetTools(chatID)
 		a.editCard(ctx, chatID, msgID, "🟢 <b>GitHub connected</b>\n<i>Git and the GitHub MCP now use this stored token; no PAT lives on the VM.</i>",
 			[][]telegram.InlineButton{{{Text: "Disconnect GitHub", CallbackData: "cn:d:github", Style: "danger"}}})
 		return
@@ -627,6 +642,7 @@ func (rt *m5Runtime) handleOAuth(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Token could not be stored.", http.StatusInternalServerError)
 			return
 		}
+		rt.forgetTools(state.ChatID)
 		if rt.tg != nil {
 			tgCtx, tgCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			_, _ = rt.tg.SendMessage(tgCtx, state.ChatID, "🟢 <b>"+html.EscapeString(entry.DisplayName)+" connected</b>. Tokens are stored encrypted on the gateway.")
@@ -637,6 +653,14 @@ func (rt *m5Runtime) handleOAuth(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// forgetTools drops the cached tool list after a connector's token changes.
+func (rt *m5Runtime) forgetTools(chatID int64) {
+	if rt == nil || rt.tools == nil {
+		return
+	}
+	rt.tools.Invalidate(chatID)
 }
 
 func randomToken() string {
@@ -669,7 +693,8 @@ func (a *application) handleConnectorCallback(ctx context.Context, chatID int64,
 		if err := a.m5.connectors.Disconnect(ctx, chatID, slug); err != nil {
 			return a.replyToCallback(ctx, q, "I could not disconnect "+slug+".", a.buttonsForChat(chatID))
 		}
-		return a.replyToCallback(ctx, q, "Disconnected "+slug+". Stored tokens were deleted.", a.buttonsForChat(chatID))
+		a.forgetTools(chatID)
+		return a.replyToCallback(ctx, q, "Disconnected "+slug+". Its stored tokens were deleted and its tools are gone from chat.", a.buttonsForChat(chatID))
 	case "c":
 		// The connect flow posts its own card, and a failure replies on its own
 		// too, so this must not rewrite the /connector list. Doing that used to
