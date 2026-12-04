@@ -45,6 +45,21 @@ func TestStaticTokenServesGitHubWithoutTheVault(t *testing.T) {
 	}
 }
 
+// Disconnect has to keep a host-provided connector off. Its token lives in the
+// gateway's environment, so removing a vault row alone put GitHub straight back
+// on the next /connector and the tap looked ignored.
+func TestDisconnectedStaticConnectorStaysOff(t *testing.T) {
+	static := map[string]string{"github": "github_pat_test"}
+	off := mergeStatic(nil, map[string]bool{"github": true}, static, DefaultRegistry())
+	if len(off) != 0 {
+		t.Fatalf("list=%+v, want nothing while github is disconnected", off)
+	}
+	again := mergeStatic(nil, nil, static, DefaultRegistry())
+	if len(again) != 1 || again[0].Slug != "github" {
+		t.Fatalf("list=%+v, want github back once the connector is re-enabled", again)
+	}
+}
+
 func TestVaultRoundTripAndTamper(t *testing.T) {
 	v, err := NewVault(testKey(t))
 	if err != nil {

@@ -161,6 +161,56 @@ func (s *Store) Delete(ctx context.Context, chatID int64, slug string) error {
 	return nil
 }
 
+// Disable switches a connector off without losing its row. A host-provided
+// token has no row to delete, so deleting would put it straight back on the
+// next list; the disabled row is what remembers the owner's choice across
+// restarts. Token bytes are cleared, so a disconnect still removes the
+// credential from the database.
+func (s *Store) Disable(ctx context.Context, chatID int64, slug string) error {
+	if s == nil || s.pool == nil {
+		return errors.New("connectors: store is not configured")
+	}
+	_, err := s.pool.Exec(ctx, `
+		insert into agent.connectors
+			(chat_id, slug, display_name, mcp_url, auth_type, scopes,
+			 enc_access_token, enc_refresh_token, expires_at, enabled, updated_at)
+		values ($1,$2,'','','bearer_token','',null,null,null,false,now())
+		on conflict (chat_id, slug) do update set
+			enc_access_token=null,
+			enc_refresh_token=null,
+			expires_at=null,
+			enabled=false,
+			updated_at=now()`,
+		chatID, slug)
+	if err != nil {
+		return fmt.Errorf("connectors: disable %s: %w", slug, err)
+	}
+	return nil
+}
+
+// Disabled lists the slugs this chat has switched off, including host-provided
+// ones that keep no credential row of their own.
+func (s *Store) Disabled(ctx context.Context, chatID int64) (map[string]bool, error) {
+	if s == nil || s.pool == nil {
+		return nil, errors.New("connectors: store is not configured")
+	}
+	rows, err := s.pool.Query(ctx,
+		`select slug from agent.connectors where chat_id=$1 and not enabled`, chatID)
+	if err != nil {
+		return nil, fmt.Errorf("connectors: disabled list: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var slug string
+		if err := rows.Scan(&slug); err != nil {
+			return nil, fmt.Errorf("connectors: disabled scan: %w", err)
+		}
+		out[slug] = true
+	}
+	return out, rows.Err()
+}
+
 type scanner interface {
 	Scan(dest ...any) error
 }
