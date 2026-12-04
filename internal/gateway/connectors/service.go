@@ -110,7 +110,36 @@ func (s *Service) List(ctx context.Context, chatID int64) ([]Connector, error) {
 	} else if len(s.Static) == 0 {
 		return nil, errors.New("connectors: vault is not configured")
 	}
-	return mergeStatic(stored, disabled, s.Static, s.Registry), nil
+	list := mergeStatic(stored, disabled, s.Static, s.Registry)
+	for i := range list {
+		list[i] = enrich(list[i], s.Registry)
+	}
+	return list, nil
+}
+
+// enrich fills fields a stored row may have lost from the registry. Disconnect
+// used to blank display_name and mcp_url for a host-provided token; Enable then
+// only flipped the flag, so the connector looked enabled in the database but
+// hostTools skipped it for having no endpoint and chat was told nothing was
+// connected. Registry data is the source of truth for those fields.
+func enrich(c Connector, reg *Registry) Connector {
+	if reg != nil {
+		if e, ok := reg.Get(c.Slug); ok {
+			if strings.TrimSpace(c.DisplayName) == "" {
+				c.DisplayName = e.DisplayName
+			}
+			if strings.TrimSpace(c.MCPURL) == "" {
+				c.MCPURL = e.MCPURL
+			}
+			if strings.TrimSpace(c.AuthType) == "" {
+				c.AuthType = e.AuthType
+			}
+		}
+	}
+	if strings.TrimSpace(c.DisplayName) == "" && c.Slug != "" {
+		c.DisplayName = strings.ToUpper(c.Slug[:1]) + c.Slug[1:]
+	}
+	return c
 }
 
 // mergeStatic adds the host-provided tokens to the stored connectors. A slug
@@ -300,6 +329,25 @@ func (s *Service) CallTool(ctx context.Context, chatID int64, slug, name string,
 	return flatten(raw), nil
 }
 
+// withProtocol adds the protocol-version metadata every Streamable HTTP MCP
+// request must carry. GitHub's hosted server rejects a request that has the
+// version only in the HTTP header with HTTP 400 ("missing or invalid _meta
+// field io.modelcontextprotocol/protocolVersion"). The map is reused so a
+// tools/call keeps its name and arguments.
+func withProtocol(params any) map[string]any {
+	out, _ := params.(map[string]any)
+	if out == nil {
+		out = map[string]any{}
+	}
+	meta, _ := out["_meta"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		out["_meta"] = meta
+	}
+	meta["io.modelcontextprotocol/protocolVersion"] = mcp.ProtocolVersion
+	return out
+}
+
 // rpc sends one stateless JSON-RPC request upstream with the owner's token.
 func (s *Service) rpc(ctx context.Context, c Connector, token, method string, params any) (json.RawMessage, error) {
 	endpoint := strings.TrimSpace(c.MCPURL)
@@ -307,9 +355,7 @@ func (s *Service) rpc(ctx context.Context, c Connector, token, method string, pa
 		return nil, fmt.Errorf("connectors: %s has no MCP endpoint", c.Slug)
 	}
 	payload := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
-	if params != nil {
-		payload["params"] = params
-	}
+	payload["params"] = withProtocol(params)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("connectors: encode: %w", err)

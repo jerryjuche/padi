@@ -195,16 +195,22 @@ func TestDirectChatRefusesConnectorWritesWithoutARepo(t *testing.T) {
 // described to the model as "nothing is connected"; that copy sent the owner
 // to /connector looking for a connector they already had.
 func TestDirectToolsBriefSeparatesBrokenFromMissing(t *testing.T) {
-	broken := directToolsBrief(nil, []string{"GitHub"}, []string{"GitHub"})
+	broken := directToolsBrief(nil, []string{"GitHub"}, []string{"GitHub"}, false)
 	if strings.Contains(broken, "Nothing is connected") {
 		t.Fatalf("brief=%q claims nothing is connected while GitHub is in the vault", broken)
 	}
 	if !strings.Contains(broken, "reconnect") {
 		t.Fatalf("brief=%q, want a reconnect hint", broken)
 	}
-	empty := directToolsBrief(nil, nil, nil)
+	empty := directToolsBrief(nil, nil, nil, false)
 	if !strings.Contains(empty, "Nothing is connected") {
 		t.Fatalf("brief=%q, want the genuinely-empty message", empty)
+	}
+	// A disabled vault is a different fault: naming it stops the owner from
+	// hunting for a connector that /connector could never have added.
+	off := directToolsBrief(nil, nil, nil, true)
+	if !strings.Contains(off, "PADI_CONNECTOR_MASTER_KEY") || strings.Contains(off, "Nothing is connected") {
+		t.Fatalf("brief=%q, want the disabled-vault cause named", off)
 	}
 }
 
