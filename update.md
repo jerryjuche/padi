@@ -1912,3 +1912,115 @@ $ git push (Git Data API)                    # main 3029326 -> a4320c96a8, tree 
 
 Nothing here was exercised against the live gateway from the agent host: no Docker, Postgres or Telegram exists in that sandbox. The owner's steps are the App triple (README §8.8), a read-only `GITHUB_MCP_TOKEN`, the PEM placed as `padi:padi` mode 600 (Runbook 6), then `sudo BRANCH=main sh /srv/agent/src/scripts/padi-bootstrap.sh`. Expected after the rebuild: `/connector` shows GitHub 🟢 **BEARER_TOKEN**, a repo question is answered from the MCP without a clone, Disconnect turns it ⚪ and keeps it ⚪, and Connect brings it back without a device code. The old VM PAT used for the private clone should be revoked; Runbook 7 lists the log lines that say which credential is wrong.
 
+
+---
+
+## 35. Handover: the GitHub MCP integration is code-complete but not yet proven on the VM (2026-12-04)
+
+This section is written for whoever picks the work up next. It states the problem as it actually behaved, what was changed and why, what is verified and what is not, and the shortest path to a green result. Nothing here is a re-statement of intent: every claim is labelled *verified*, *observed once* or *unverified*.
+
+### 35.1 The symptom the owner saw
+
+On the phone, asking chat `read jerryjuche/koder, read the readme` produced:
+
+1. "I cannot read a repository this turn. Use /connector to add GitHub access." — even though `/connector` had shown GitHub with a green dot.
+2. `/connector` then rendering GitHub 🟢 **BEARER_TOKEN** alongside ⚪ entries for the other connectors, with a hint that reads need `GITHUB_MCP_TOKEN`.
+3. Pressing **Why** returning "I lack the necessary GitHub tools."
+
+Two properties of that behaviour made it expensive to debug: the refusal was *confident* and *plausible*, and the connector card was *green over an unvalidated token*. Both were presentation faults that hid a credential fault.
+
+### 35.2 The four faults, in the order they were found
+
+1. **The refusal was written into the prompt, not derived from state.** `directSystemPrompt` told the model it could not read repositories unless a workspace existed. There was no `activeRepo == ""` gate to find; the model was simply handed a capability story and no tools. Fix: a real host-side tool loop.
+2. **The connector token type is rejected by the vendor.** `https://api.githubcopilot.com/mcp/` answers a GitHub App *user* token from the device flow with **HTTP 400**. This was verified from a sandbox against the live endpoint with padi's exact request headers and body: `200` with a personal access token, `401` with no token, `400` with a device-flow token. The vendor's response body says so plainly; padi used to discard it (`http.StatusText` only), so the log said "400" and nothing else. Fix: surface the vendor body, and accept a host-supplied PAT.
+3. **Disconnect was a no-op for host tokens.** Tapping **Disconnect** deleted an `agent.connectors` row. The host token arrives from `deploy/.env` and has no row, so the next `/connector` showed GitHub 🟢 again. Fix: Disconnect writes `enabled=false` and clears sealed tokens; `List` and `AccessToken` skip disabled slugs, including static ones; the tool cache is invalidated.
+4. **A connected entry was never asked whether it works.** The card drew a green dot from "a row exists" (or a host token is set) without calling `tools/list`. A dead token therefore looked healthy. Fix: `/connector` now probes every connected entry and prints either 🟢 with a tool count or ⚠️ with the vendor's error.
+
+Faults 2 and 4 are the reason the integration looked finished while doing nothing: the code was right about *which* connector was configured and wrong about *whether it answered*.
+
+### 35.3 What is now in the tree
+
+| Commit | Change | Where |
+|---|---|---|
+| `c4ead70` | host tool loop for repo-free chat: `directToolTurn`, `runHostTool`, reads run immediately, writes refused with an offer to open a workspace | `cmd/gateway/directchat.go`, `cmd/gateway/toolbox.go` |
+| `885253b` | connectors that fail `tools/list` are named in chat instead of being reported as absent | `cmd/gateway/directchat.go`, `internal/gateway/connectors/service.go` |
+| `2228f6e` | `Service.Static` merges a host-provided bearer token into `List` and prefers it in `AccessToken`; `GITHUB_MCP_TOKEN` wired through config, Compose and the gateway | `internal/gateway/connectors/service.go`, `cmd/gateway/m5.go`, `config/gateway.yaml`, `deploy/docker-compose.yml` |
+| `52ada3f` | Disconnect persists `enabled=false` (`Store.Disable`), `hostTools.Invalidate` drops the 5-minute tool cache | `internal/gateway/connectors/store.go`, `cmd/gateway/m5.go` |
+| `06cc92c` | Connect flips a host-token connector back on (`Store.Enable`) without copying the PAT into Postgres | `internal/gateway/connectors/store.go`, `cmd/gateway/m5.go` |
+| `7e238e4` | documentation pass: README §8.8/§8.8A/§11.3/§11.5, Runbooks 5–7, platform spec B2b, decisions, `config/connectors.yaml` | docs |
+| `1c00bd9` | `/connector` health check: `connectorHealth()` calls `tools/list`; card shows 🟢 + tool count or ⚠️ + vendor error; prompt and brief no longer allow claiming a connected connector is missing | `cmd/gateway/m5.go`, `cmd/gateway/directchat.go`, `cmd/gateway/connector_health_test.go` |
+
+Design invariant that must survive future edits: **the PAT is a chat-read credential only.** Clone, push and pull requests use the GitHub App installation token; a third, unrelated PAT at `/srv/agent/secrets/github-pat` exists only so the VM can pull a private checkout. Three credentials, three jobs, none mounted into a session, none written to Postgres, none logged. Widening `GITHUB_MCP_TOKEN` to write scope adds blast radius around the approval gate and adds no capability, because writes are refused in a repo-free chat anyway.
+
+### 35.4 What is verified, and what is not
+
+Verified (agent side):
+
+- `gofmt -l cmd internal` empty, `go vet ./...` exit 0, `go test -count=1 ./...` all packages ok, including `TestDisconnectedStaticConnectorStaysOff` and the two new cases in `cmd/gateway/connector_health_test.go` (a 400 from the vendor reads as unhealthy and carries the body; a healthy SSE `tools/list` reports the tool count).
+- `sh -n scripts/padi-bootstrap.sh` clean.
+- The hosted MCP endpoint answers padi's exact request shape with **200** and a full SSE tool list when given a valid PAT, and with **400** when given a device-flow token. This isolates the remaining failure to *one value*: the token string inside the VM's `deploy/.env`.
+
+Not verified (and this is the honest gap): no reply has ever come back from Telegram for a repository question, and `/connector` has never been seen printing 🟢 **with a tool count** on the VM. There is no Docker, Postgres or Telegram on the agent host, so the live gateway path cannot be exercised from here. The integration is code-complete and unit-tested, not end-to-end proven.
+
+### 35.5 Why it is still failing, most likely
+
+The gateway ships `1c00bd9` only after a rebuild; until then the card cannot tell a good token from a bad one. After the rebuild, `/connector` is the diagnosis. In order of likelihood:
+
+1. **`GITHUB_MCP_TOKEN` in `deploy/.env` is wrong in a way grep-by-eye misses**: surrounding quotes (`"github_pat_..."` keeps the quotes in the header), a trailing space or CR (a file edited over SFTP on Windows), a token pasted from a chat that turned `github_pat_` into `github_pat_` plus an ellipsis, or the *classic* `ghp_` token where a fine-grained `github_pat_` is expected (classic tokens are accepted by some endpoints but the fine-grained, repo-scoped one is what was tested).
+2. **The rebuild has not happened**, so the running binary still predates the static-token merge and the health check. Compose reads `${GITHUB_MCP_TOKEN:-}`; a value added to `deploy/.env` after the last `up` is invisible until the stack is recreated.
+3. **The token is real but expired or revoked.** The earlier VM PAT was issued with a short expiry; if the same value was reused, it may already be dead.
+
+Do not start by editing code. Nothing in the failure signature points at code any more; the endpoint was driven successfully with the shipped request shape. Change the credential, then re-measure.
+
+### 35.6 The next ten minutes, in order
+
+1. Rebuild so the running gateway is `1c00bd9` or later:
+   ```bash
+   sudo BRANCH=main sh /srv/agent/src/scripts/padi-bootstrap.sh
+   ```
+2. Send `/connector`. Read the GitHub line and stop guessing:
+   - 🟢 **BEARER_TOKEN** with "N tools" → the credential is good; go to step 5.
+   - ⚠️ with a vendor message → the message is the diagnosis; match it against the Runbook 7 table (`HTTP 400` = wrong token type, `HTTP 401` = missing/revoked, "endpoint is empty" = registry entry lost its `mcp_url`).
+3. Inspect the value without printing it into chat or logs:
+   ```bash
+   grep -c '^GITHUB_MCP_TOKEN=.' /srv/agent/src/deploy/.env
+   grep '^GITHUB_MCP_TOKEN=' /srv/agent/src/deploy/.env | cut -c1-30
+   grep '^GITHUB_MCP_TOKEN=' /srv/agent/src/deploy/.env | wc -c
+   ```
+   Expect one line, a prefix of `GITHUB_MCP_TOKEN=github_pat_`, and a length consistent with a paste that did not wrap. `cut -c1-30` is a fingerprint, not the token; never print the whole line.
+4. If the prefix is wrong, contains a quote, or the length looks short, issue a fresh fine-grained PAT (**Contents: read**, **Metadata: read**, limited to the repositories chat should read), replace that one line in `deploy/.env`, keep the file 600 and owned by `padi`, and rebuild:
+   ```bash
+   sudo chown padi:padi /srv/agent/src/deploy/.env
+   sudo chmod 600 /srv/agent/src/deploy/.env
+   sudo BRANCH=main sh /srv/agent/src/scripts/padi-bootstrap.sh
+   ```
+5. Ask chat `read jerryjuche/padi, what is the project about`. A read tool should run with no clone, no container and no contract prompt. Cross-check the log, which now contains the vendor body on failure:
+   ```bash
+   sudo -u padi env DOCKER_HOST=unix:///run/user/$(id -u padi)/docker.sock \
+     docker compose -f /srv/agent/src/deploy/docker-compose.yml logs --tail=40 gateway | grep -i github
+   ```
+6. Only after reads work, exercise the write path: approve one real edit and confirm clone → commit → push → PR. That path needs `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and the PEM at `/srv/agent/secrets/github-app.pem` (owned `padi:padi`, mode 600). It is a separate credential from the PAT; a green read does not prove the App triple is installed.
+7. Revoke the old VM PAT once the new one is confirmed working. Two read PATs alive at once is the failure mode that makes the next debugging session ambiguous.
+
+### 35.7 Acceptance criteria for calling this done
+
+- `/connector` renders GitHub 🟢 **BEARER_TOKEN** with a non-zero tool count, on a fresh rebuild, with no manual cache warm-up.
+- A repository question in Telegram is answered from MCP content, with no workspace, no container and no "I cannot read" sentence.
+- Disconnect turns GitHub ⚪ and it stays ⚪ after a `/connector` refresh and after a gateway restart; Connect brings it back without a device code and without writing the PAT to Postgres.
+- One approved edit produces a pull request, using the App installation token, with the PAT untouched.
+- The old PAT is revoked and `deploy/.env` holds exactly one read PAT.
+
+### 35.8 Traps for the next agent
+
+- **Do not "fix" this by widening the prompt.** Telling the model it *can* read was the first bug. Capability comes from tool calls; the prompt only describes what is on the table this turn.
+- **Do not delete `agent.connectors` rows to disconnect.** That was fault 3. Disconnect is state (`enabled=false`). A host token has no row to delete.
+- **Do not copy the PAT into the vault, a log line, a container or a model prompt** to make a test pass. The static-token path exists precisely so it never has to move.
+- **Do not trust a green dot.** If a future connector UI is added, it must probe `tools/list` before claiming health, for the same reason `/connector` now does.
+- **Do not retry a push blindly.** `git push` receive-pack is refused from this environment (403); the working path is the Git Data API replay (`push_padi.py` at the chat workspace root, which pushes `main` and `development` and asserts the resulting trees match). Piping a gate through `tail` hides its exit status; capture it explicitly.
+- **`koder` alone is ambiguous**; the repository is `jerryjuche/koder`. A test question naming the wrong repo produces a 404 that looks like an auth failure.
+
+### 35.9 Open items carried forward
+
+- End-to-end Telegram proof of a repo read and of one PR (35.7). This is the whole remaining gap.
+- PKCE-based connectors (Supabase, Canva, Gmail) still need `connectors.public_base_url` and a public HTTPS origin before their device flows can complete.
+- VM-only M0 drills stay open and unchanged by this work: keepalive floor, 256 MB OOM behaviour, rclone upload, Caddy TLS, monitors.
