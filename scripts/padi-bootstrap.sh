@@ -75,6 +75,15 @@ TELEGRAM_BOT_TOKEN=
 TELEGRAM_OWNER_ID=
 ROUTER_TOKEN=
 NVIDIA_API_KEY=
+# Optional, repo tasks: the GitHub App triple (README 8.8). The key file path is
+# fixed in Compose at /srv/agent/secrets/github-app.pem.
+# GITHUB_APP_ID=
+# GITHUB_APP_INSTALLATION_ID=
+# Optional, repo reads in chat: a fine-grained read-only PAT. GitHub's hosted
+# MCP rejects device-flow tokens with HTTP 400.
+# GITHUB_MCP_TOKEN=
+# Optional, /connector: a 32-byte base64 key for the connector vault.
+# PADI_CONNECTOR_MASTER_KEY=
 EOF
   chown "$PU:$PU" "$ENVF"
   chmod 600 "$ENVF"
