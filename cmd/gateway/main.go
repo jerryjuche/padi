@@ -1038,7 +1038,7 @@ func (a *application) directCompletion(ctx context.Context, chatID int64, text, 
 	}
 	history := a.getDirect(chatID).snapshot()
 	system := a.buildDirectSystem(ctx, chatID, modeHint)
-	defs, _, _ := a.directToolset(ctx, chatID)
+	defs, _, _, _ := a.directToolset(ctx, chatID)
 	if len(defs) == 0 {
 		return a.chatClient.Complete(ctx, system, history, text)
 	}
@@ -1057,8 +1057,8 @@ func (a *application) buildDirectSystem(ctx context.Context, chatID int64, modeH
 	if modeHint != "" {
 		workspace += " The owner selected " + modeHint + " mode for the next workspace task."
 	}
-	defs, conns, broken := a.directToolset(ctx, chatID)
-	return directSystemPrompt + "\n" + workspace + "\n" + directToolsBrief(defs, conns, broken)
+	defs, conns, broken, vaultOff := a.directToolset(ctx, chatID)
+	return directSystemPrompt + "\n" + workspace + "\n" + directToolsBrief(defs, conns, broken, vaultOff)
 }
 
 func (a *application) handleCallback(ctx context.Context, q *telegram.CallbackQuery) error {

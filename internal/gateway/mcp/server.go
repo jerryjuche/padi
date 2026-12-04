@@ -18,7 +18,9 @@ import (
 )
 
 // ProtocolVersion is the Streamable HTTP MCP revision this server speaks.
-const ProtocolVersion = "2026-07-28"
+// GitHub's hosted MCP rejects 2026-07-28 and accepts 2025-06-18, so the same
+// value is used outbound to vendors.
+const ProtocolVersion = "2025-06-18"
 
 // maxBody caps one JSON-RPC request. Tool arguments are small by design.
 const maxBody = 1 << 20

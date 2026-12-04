@@ -408,20 +408,24 @@ func ensureRepoQuestion(question, request string) string {
 }
 
 // directToolset lists the owner's connected tools for one conversation turn.
-// A gateway with no connector vault advertises nothing, and the prompt says so
-// instead of pretending a read is impossible in principle.
-func (a *application) directToolset(ctx context.Context, chatID int64) ([]toolDef, []string, []string) {
+// The final bool reports a disabled vault, so the prompt can name the cause
+// instead of claiming nothing is connected when the tool layer never loaded.
+func (a *application) directToolset(ctx context.Context, chatID int64) ([]toolDef, []string, []string, bool) {
 	if a.tools == nil {
-		return nil, nil, nil
+		return nil, nil, nil, true
 	}
-	return a.tools.Tools(ctx, chatID)
+	defs, conns, broken := a.tools.Tools(ctx, chatID)
+	return defs, conns, broken, false
 }
 
 // directToolsBrief tells the model exactly which tools exist this turn. Vague
 // capability copy is what made it answer "I cannot read repos" to a question
 // whose answer was one tool call away.
-func directToolsBrief(defs []toolDef, conns, broken []string) string {
+func directToolsBrief(defs []toolDef, conns, broken []string, vaultOff bool) string {
 	if len(defs) == 0 {
+		if vaultOff {
+			return "Connected tools: none. The connector vault is disabled on this gateway (PADI_CONNECTOR_MASTER_KEY is not set), so no connector tools exist this turn. Say in one line that connectors are disabled on the gateway and name the variable; do not tell the owner to add a connector in /connector."
+		}
 		if len(conns) == 0 {
 			return "Connected tools: none. Nothing is connected in /connector, so you cannot read a repository this turn. Say in one line that no connector is connected and that /connector adds one; never ask the owner for a repo link just so you can look at it."
 		}

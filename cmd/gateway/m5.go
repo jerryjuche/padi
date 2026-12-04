@@ -480,6 +480,9 @@ func (a *application) forgetTools(chatID int64) {
 
 func (a *application) connectConnector(ctx context.Context, chatID int64, slug string) error {
 	rt := a.m5
+	if rt == nil || rt.connectors == nil {
+		return a.reply(ctx, chatID, "Connectors are disabled on this gateway. Set PADI_CONNECTOR_MASTER_KEY, then restart the gateway.")
+	}
 	entry, ok := rt.registry.Get(slug)
 	if !ok {
 		return a.reply(ctx, chatID, "Unknown connector \""+slug+"\". Send /connector for the list.")

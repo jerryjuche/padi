@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jerryjuche/padi/internal/gateway/mcp"
 )
 
 func testKey(t *testing.T) []byte {
@@ -57,6 +59,48 @@ func TestDisconnectedStaticConnectorStaysOff(t *testing.T) {
 	again := mergeStatic(nil, nil, static, DefaultRegistry())
 	if len(again) != 1 || again[0].Slug != "github" {
 		t.Fatalf("list=%+v, want github back once the connector is re-enabled", again)
+	}
+}
+
+// A disconnect on an older build blanked mcp_url and display_name for a
+// host-token connector; re-enabling only flipped the flag. Without enrichment
+// the connector was listed as enabled but skipped for having no endpoint, and
+// chat answered "nothing is connected".
+func TestEnrichFillsFieldsALostRowDropped(t *testing.T) {
+	stored := []Connector{{Slug: "github", AuthType: AuthBearer}}
+	list := mergeStatic(stored, nil, map[string]string{"github": "tok"}, DefaultRegistry())
+	if len(list) != 1 || list[0].MCPURL != "" {
+		t.Fatalf("precondition: the stored row keeps its empty url, got %+v", list)
+	}
+	got := enrich(list[0], DefaultRegistry())
+	if got.MCPURL == "" || got.DisplayName != "GitHub" {
+		t.Fatalf("enriched=%+v, want the registry endpoint and name", got)
+	}
+}
+
+// GitHub's hosted MCP rejects a request that carries the protocol version only
+// in the HTTP header, so every outbound call must repeat it in params._meta.
+func TestRPCIncludesProtocolMeta(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`))
+	}))
+	defer srv.Close()
+
+	reg := DefaultRegistry()
+	if err := reg.Add(Entry{Slug: "github", DisplayName: "GitHub", MCPURL: srv.URL, AuthType: AuthBearer}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{Registry: reg, Static: map[string]string{"github": "github_pat_test"}}
+	if _, err := svc.ListTools(context.Background(), 1, "github"); err != nil {
+		t.Fatal(err)
+	}
+	params, _ := body["params"].(map[string]any)
+	meta, _ := params["_meta"].(map[string]any)
+	if got := meta["io.modelcontextprotocol/protocolVersion"]; got != mcp.ProtocolVersion {
+		t.Fatalf("protocolVersion=%v, want %s", got, mcp.ProtocolVersion)
 	}
 }
 
