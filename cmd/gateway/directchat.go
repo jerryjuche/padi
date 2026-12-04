@@ -20,7 +20,7 @@ const (
 
 You run on the gateway. When the owner has connected tools, this turn can call them directly: read files, search code and repositories, list issues and pull requests, and query connected apps, all over their APIs. None of that needs a cloned workspace, and reading is always allowed.
 
-Never reply that you cannot read repositories, files or code, and never ask the owner for a repo link just so you can look at it. If the tool list below has a GitHub read tool, use it. If GitHub is not in that list, say so in one line and mention that /connector adds it.
+Never reply that you cannot read repositories, files or code, and never ask the owner for a repo link just so you can look at it. If the tool list below has a GitHub read tool, use it. If the tool list below says a connector is connected but its tools failed to load, repeat that reason verbatim in one line; never describe such a connector as missing and never tell the owner to add it. Only when the tool list says nothing is connected may you name /connector as the fix.
 
 Edits, tests, builds, pushes and pull requests need a workspace container; reading does not.
 
@@ -423,7 +423,7 @@ func (a *application) directToolset(ctx context.Context, chatID int64) ([]toolDe
 func directToolsBrief(defs []toolDef, conns, broken []string) string {
 	if len(defs) == 0 {
 		if len(conns) == 0 {
-			return "Connected tools: none. Nothing is connected in /connector, so you cannot read a repository this turn. Say that in one line, name /connector as the fix, and never ask the owner for a repo link just so you can look at it."
+			return "Connected tools: none. Nothing is connected in /connector, so you cannot read a repository this turn. Say in one line that no connector is connected and that /connector adds one; never ask the owner for a repo link just so you can look at it."
 		}
 		// Connected but unusable. Without this the model told the owner
 		// "nothing is connected" while GitHub sat in the vault with a dead
@@ -433,7 +433,7 @@ func directToolsBrief(defs []toolDef, conns, broken []string) string {
 			why = strings.Join(broken, ", ") + " failed to load its tool list (the token or the MCP endpoint was rejected)"
 		}
 		return "Connected: " + strings.Join(conns, ", ") + ", but " + why +
-			". Say in one line that the connection exists and needs reconnecting in /connector, then stop. Never ask for a repo link, never claim you read anything this turn."
+			". The connector IS connected, so never say it is missing or suggest adding it. Say in one line that it is connected but its tools failed to load, quote the failure, and tell the owner to reconnect it in /connector (which shows the same reason) or to check the gateway log. Then stop; never ask for a repo link and never claim you read anything this turn."
 	}
 	names := make([]string, 0, len(defs))
 	for _, d := range defs {

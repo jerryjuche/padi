@@ -149,7 +149,7 @@ Verify: first line `-----BEGIN RSA PRIVATE KEY-----` (or `BEGIN PRIVATE KEY`) an
 
 ## 7. GitHub tools in chat: which credential to check
 
-Use when `/connector` shows GitHub connected but a repository question is refused, or when tools fail with a vendor error. The gateway log now carries the vendor's response body, so the first line usually names the cause:
+Use when `/connector` shows GitHub connected but a repository question is refused, or when tools fail with a vendor error. Send `/connector` first: it now calls `tools/list` for every connected entry and prints 🟢 with a tool count or ⚠️ with the vendor's error, which is usually the whole diagnosis. The gateway log now carries the vendor's response body, so the first line usually names the cause:
 
 ```bash
 sudo -u padi env DOCKER_HOST=unix:///run/user/$(id -u padi)/docker.sock \
