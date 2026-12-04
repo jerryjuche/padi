@@ -86,6 +86,7 @@ func newM5Runtime(ctx context.Context, cfg Config, dsn, routerToken string, tg *
 				Vault: vault, Store: store, Registry: registry,
 				GitHub:        &connectors.DeviceFlow{ClientID: strings.TrimSpace(os.Getenv(cfg.Connectors.GitHubClientIDEnv))},
 				OAuthRedirect: redirect,
+				Static:        connectorStaticTokens(cfg, registry),
 			}
 		}
 	} else {
@@ -99,6 +100,24 @@ func newM5Runtime(ctx context.Context, cfg Config, dsn, routerToken string, tg *
 		MaxChars: 20000,
 	}
 	return rt
+}
+
+// connectorStaticTokens reads host-provided bearer tokens. GitHub's MCP server
+// answers a device-flow user token with HTTP 400 but accepts a PAT, so the PAT
+// comes from the host environment and never passes through chat or the vault.
+func connectorStaticTokens(cfg Config, registry *connectors.Registry) map[string]string {
+	name := strings.TrimSpace(cfg.Connectors.GitHubTokenEnv)
+	if name == "" {
+		return nil
+	}
+	token := strings.TrimSpace(os.Getenv(name))
+	if token == "" {
+		return nil
+	}
+	if _, ok := registry.Get("github"); !ok {
+		return nil
+	}
+	return map[string]string{"github": token}
 }
 
 // wire connects the hub to the running gateway. Connector tools only work when
@@ -403,6 +422,7 @@ func (a *application) sendConnectorCard(ctx context.Context, chatID int64) error
 		}})
 	}
 	b.WriteString("\n<b>Commands</b>\n• /connector connect github — device flow, no PAT needed\n" +
+		"• If GitHub tools still fail, set GITHUB_MCP_TOKEN to a PAT in deploy/.env: its MCP server rejects device-flow tokens.\n" +
 		"• /connector add &lt;slug&gt; &lt;url&gt; — register a remote MCP\n")
 	_, err := a.tg.SendMessageKeyboard(ctx, chatID, b.String(), rows)
 	return err

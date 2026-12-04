@@ -109,7 +109,10 @@ type Config struct {
 		RegistryFile      string `yaml:"registry_file"`
 		MasterKeyEnv      string `yaml:"master_key_env"`
 		GitHubClientIDEnv string `yaml:"github_client_id_env"`
-		PublicBaseURL     string `yaml:"public_base_url"`
+		// GitHubTokenEnv names the environment variable holding a PAT for the
+		// GitHub MCP server, which rejects device-flow user tokens.
+		GitHubTokenEnv string `yaml:"github_token_env"`
+		PublicBaseURL  string `yaml:"public_base_url"`
 	} `yaml:"connectors"`
 }
 
@@ -224,6 +227,7 @@ func defaults() Config {
 	c.MCP.Origins = []string{"http://gateway:8081", "http://localhost:8081", "http://127.0.0.1:8081"}
 	c.Connectors.RegistryFile = "config/connectors.yaml"
 	c.Connectors.MasterKeyEnv = "PADI_CONNECTOR_MASTER_KEY"
+	c.Connectors.GitHubTokenEnv = "GITHUB_MCP_TOKEN"
 	c.Connectors.GitHubClientIDEnv = "GITHUB_OAUTH_CLIENT_ID"
 	return c
 }
