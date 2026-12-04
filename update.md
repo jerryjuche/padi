@@ -2024,3 +2024,35 @@ Do not start by editing code. Nothing in the failure signature points at code an
 - End-to-end Telegram proof of a repo read and of one PR (35.7). This is the whole remaining gap.
 - PKCE-based connectors (Supabase, Canva, Gmail) still need `connectors.public_base_url` and a public HTTPS origin before their device flows can complete.
 - VM-only M0 drills stay open and unchanged by this work: keepalive floor, 256 MB OOM behaviour, rclone upload, Caddy TLS, monitors.
+
+---
+
+## 36. Correction: the GitHub MCP failed on two code faults, not the token (2026-12-04)
+
+Section 35 concluded that the endpoint accepted the shipped request shape and that the remaining fault was "one value" in `deploy/.env`. That was wrong. Driving the live VM at `130.61.26.15` (host `koder`) with padi's exact headers and the `GITHUB_MCP_TOKEN` from `deploy/.env` produced **HTTP 400** with body:
+
+```
+{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"missing or invalid _meta field \"io.modelcontextprotocol/protocolVersion\""}}
+```
+
+The same call with `params._meta["io.modelcontextprotocol/protocolVersion"]` set and version **2025-06-18** returned **200** with the full SSE tool list, and `tools/call get_me` returned `jerryjuche`. So the PAT was valid; the request was malformed.
+
+The second fault was in the database. `select slug, enabled, auth_type, mcp_url from agent.connectors` returned:
+
+```
+github | t | bearer_token | <empty>
+```
+
+`Disconnect` inserts a row with empty `display_name` and `mcp_url` when no row existed (the host-token case), and `Enable` only flips `enabled`. `List`/`mergeStatic` keeps that stored row and skips the registry-filled static one, then `hostTools.Tools` drops it for having no `MCPURL`, so chat is told "nothing is connected" while the PAT is present and the vault is up (`mcp hub listening ... connectors=true`).
+
+Fixed in `07be4e4`:
+
+- `internal/gateway/mcp/server.go` — `ProtocolVersion` is `2025-06-18`.
+- `internal/gateway/connectors/service.go` — every outbound RPC carries `params._meta["io.modelcontextprotocol/protocolVersion"]`; `List` enriches stored rows from the registry (name, `mcp_url`, auth type) so a re-enabled row is usable without a migration.
+- `cmd/gateway/m5.go` — `Connect` refuses with the variable name instead of panicking when the vault is disabled.
+- `cmd/gateway/directchat.go` — a disabled vault is named as such, not reported as "nothing is connected".
+- Tests: `TestRPCIncludesProtocolMeta`, `TestEnrichFillsFieldsALostRowDropped`, and the disabled-vault branch of `TestDirectToolsBriefSeparatesBrokenFromMissing`.
+
+Verified locally: `gofmt` clean, `go vet ./...` clean, and the touched packages (`cmd/gateway`, `internal/gateway/connectors`, `internal/gateway/mcp`) pass `go test -count=1`. The only failing packages are pre-existing Windows-only tests (symlinks, workspace group, path separators, Telegram formatting), untouched by this change.
+
+Deployed to the VM with `sudo BRANCH=main sh /srv/agent/src/scripts/padi-bootstrap.sh`; the VM is at `07be4e4`, the gateway is up, `connectors=true`, and the isolation check still reports 8/8. Remaining proof is the Telegram round trip: send `/connector` and expect `🟢 GitHub — BEARER_TOKEN · N tools`, then ask `read jerryjuche/padi, what is the project about`.
