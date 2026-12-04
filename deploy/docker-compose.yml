@@ -67,6 +67,9 @@ services:
       PADI_CONNECTOR_MASTER_KEY: ${PADI_CONNECTOR_MASTER_KEY:-}
       # Public GitHub App client_id (not a secret). Device flow needs no PAT.
       GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
+      # GitHub's hosted MCP accepts a PAT and rejects device-flow tokens, so a
+      # PAT here is what actually makes repo reads work. Host env only.
+      GITHUB_MCP_TOKEN: ${GITHUB_MCP_TOKEN:-}
     # Shared-host / rootless deployments: the rootless daemon maps container
     # uid 0 to the padi host user, so PADI_UID/PADI_GID must be 0:0 to reach
     # /run/user/<uid>/docker.sock and write /srv/agent. A non-zero value here

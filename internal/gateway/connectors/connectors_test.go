@@ -22,6 +22,29 @@ func testKey(t *testing.T) []byte {
 	return key
 }
 
+// GitHub's hosted MCP accepts a PAT and answers a device-flow user token with
+// HTTP 400, so a host-provided token must show up as a normal connector.
+func TestStaticTokenServesGitHubWithoutTheVault(t *testing.T) {
+	svc := &Service{Registry: DefaultRegistry(), Static: map[string]string{"github": "github_pat_test"}}
+	list, err := svc.List(context.Background(), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Slug != "github" || list[0].MCPURL == "" {
+		t.Fatalf("list=%+v, want one usable github connector", list)
+	}
+	c, token, err := svc.AccessToken(context.Background(), 42, "github")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "github_pat_test" {
+		t.Fatalf("token=%q, want the host token", token)
+	}
+	if c.DisplayName != "GitHub" {
+		t.Fatalf("display=%q, want the registry name", c.DisplayName)
+	}
+}
+
 func TestVaultRoundTripAndTamper(t *testing.T) {
 	v, err := NewVault(testKey(t))
 	if err != nil {

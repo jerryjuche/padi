@@ -108,6 +108,9 @@ connectors:
   registry_file: "config/connectors.yaml"
   master_key_env: "PADI_CONNECTOR_MASTER_KEY"   # 32-byte base64 or hex
   github_client_id_env: "GITHUB_OAUTH_CLIENT_ID"
+  # GitHub MCP rejects device-flow user tokens (HTTP 400) and accepts a PAT.
+  # Point this at the env var holding one; it never enters the vault or chat.
+  github_token_env: "GITHUB_MCP_TOKEN"
   # Public origin for OAuth callbacks, e.g. https://padi.example.com.
   # Leave empty to keep PKCE providers disabled until the host proxy is ready.
   public_base_url: ""

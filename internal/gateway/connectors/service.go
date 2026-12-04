@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -29,6 +30,11 @@ type Service struct {
 	// OAuthRedirect is the public callback the provider will hit, e.g.
 	// https://<API_DOMAIN>/oauth/callback.
 	OAuthRedirect string
+	// Static holds host-provided bearer tokens by slug. GitHub's hosted MCP
+	// accepts a personal access token and answers a device-flow user token
+	// with HTTP 400, so a PAT from the host environment is the only path that
+	// works there. A static token wins over a stored one.
+	Static map[string]string
 }
 
 func (s *Service) now() time.Time {
@@ -82,12 +88,54 @@ func (s *Service) SaveBearer(ctx context.Context, chatID int64, e Entry, key str
 	return s.SaveToken(ctx, chatID, e, Token{AccessToken: key, TokenType: "Bearer"})
 }
 
-// List returns the chat's connectors without exposing token bytes.
+// List returns the chat's connectors without exposing token bytes. A
+// host-provided token appears exactly like a stored one, so every caller lists
+// a connector it can actually use.
 func (s *Service) List(ctx context.Context, chatID int64) ([]Connector, error) {
-	if !s.Ready() {
+	if s == nil {
+		return nil, errors.New("connectors: not configured")
+	}
+	var out []Connector
+	if s.Ready() {
+		stored, err := s.Store.List(ctx, chatID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, stored...)
+	} else if len(s.Static) == 0 {
 		return nil, errors.New("connectors: vault is not configured")
 	}
-	return s.Store.List(ctx, chatID)
+	seen := make(map[string]bool, len(out))
+	for _, c := range out {
+		seen[c.Slug] = true
+	}
+	slugs := make([]string, 0, len(s.Static))
+	for slug := range s.Static {
+		slugs = append(slugs, slug)
+	}
+	sort.Strings(slugs)
+	for _, slug := range slugs {
+		if seen[slug] {
+			continue
+		}
+		out = append(out, s.staticConnector(slug))
+	}
+	return out, nil
+}
+
+// staticConnector describes a connector authenticated by the host environment.
+// The registry supplies its display name and endpoint.
+func (s *Service) staticConnector(slug string) Connector {
+	c := Connector{Slug: slug, AuthType: AuthBearer, DisplayName: strings.ToUpper(slug[:1]) + slug[1:]}
+	if s != nil && s.Registry != nil {
+		if e, ok := s.Registry.Get(slug); ok {
+			if e.DisplayName != "" {
+				c.DisplayName = e.DisplayName
+			}
+			c.MCPURL = e.MCPURL
+		}
+	}
+	return c
 }
 
 // Disconnect forgets one connector.
@@ -101,6 +149,12 @@ func (s *Service) Disconnect(ctx context.Context, chatID int64, slug string) err
 // AccessToken returns a usable plaintext token, refreshing it in place when it
 // is close to expiry. The refreshed token is re-sealed before the call returns.
 func (s *Service) AccessToken(ctx context.Context, chatID int64, slug string) (Connector, string, error) {
+	if s == nil {
+		return Connector{}, "", errors.New("connectors: not configured")
+	}
+	if token := strings.TrimSpace(s.Static[slug]); token != "" {
+		return s.staticConnector(slug), token, nil
+	}
 	if !s.Ready() {
 		return Connector{}, "", errors.New("connectors: vault is not configured")
 	}
@@ -240,7 +294,10 @@ func (s *Service) rpc(ctx context.Context, c Connector, token, method string, pa
 		return nil, fmt.Errorf("connectors: %s rejected the stored token; reconnect it", c.Slug)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("connectors: %s HTTP %d", c.Slug, resp.StatusCode)
+		// The vendor explains a rejection in the body; without it a bare
+		// status code sends the owner hunting for a token problem that may
+		// not exist (GitHub answers 400, not 401, to a token it cannot use).
+		return nil, fmt.Errorf("connectors: %s HTTP %d: %s", c.Slug, resp.StatusCode, briefError(raw))
 	}
 	return decodeRPC(raw, resp.Header.Get("Content-Type"))
 }
