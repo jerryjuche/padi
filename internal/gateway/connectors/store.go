@@ -188,6 +188,22 @@ func (s *Store) Disable(ctx context.Context, chatID int64, slug string) error {
 	return nil
 }
 
+// Enable switches a connector back on without storing a token. A host-provided
+// token is read from the environment at call time, so re-connecting one must
+// not copy it into the database.
+func (s *Store) Enable(ctx context.Context, chatID int64, slug string) error {
+	if s == nil || s.pool == nil {
+		return errors.New("connectors: store is not configured")
+	}
+	_, err := s.pool.Exec(ctx,
+		`update agent.connectors set enabled=true, updated_at=now()
+		 where chat_id=$1 and slug=$2`, chatID, slug)
+	if err != nil {
+		return fmt.Errorf("connectors: enable %s: %w", slug, err)
+	}
+	return nil
+}
+
 // Disabled lists the slugs this chat has switched off, including host-provided
 // ones that keep no credential row of their own.
 func (s *Store) Disabled(ctx context.Context, chatID int64) (map[string]bool, error) {
