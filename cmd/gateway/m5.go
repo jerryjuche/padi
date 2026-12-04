@@ -456,6 +456,16 @@ func (a *application) connectConnector(ctx context.Context, chatID int64, slug s
 	if !ok {
 		return a.reply(ctx, chatID, "Unknown connector \""+slug+"\". Send /connector for the list.")
 	}
+	// A host-provided token needs no device flow: tapping Connect on one that
+	// was disconnected just switches it back on, and the token never leaves the
+	// gateway's environment.
+	if strings.TrimSpace(rt.connectors.Static[slug]) != "" {
+		if err := rt.connectors.Enable(ctx, chatID, slug); err != nil {
+			return a.reply(ctx, chatID, "I could not switch "+entry.DisplayName+" back on.")
+		}
+		a.forgetTools(chatID)
+		return a.reply(ctx, chatID, entry.DisplayName+" is back on. Its tools will load on your next question.")
+	}
 	switch entry.AuthType {
 	case connectors.AuthDeviceFlow:
 		if entry.Slug != "github" {

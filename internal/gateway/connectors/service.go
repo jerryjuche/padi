@@ -169,6 +169,15 @@ func (s *Service) Disconnect(ctx context.Context, chatID int64, slug string) err
 	return s.Store.Disable(ctx, chatID, slug)
 }
 
+// Enable switches a connector back on after a Disconnect. It only flips the
+// flag; the credential stays wherever it already lives.
+func (s *Service) Enable(ctx context.Context, chatID int64, slug string) error {
+	if !s.Ready() {
+		return errors.New("connectors: vault is not configured")
+	}
+	return s.Store.Enable(ctx, chatID, slug)
+}
+
 // AccessToken returns a usable plaintext token, refreshing it in place when it
 // is close to expiry. The refreshed token is re-sealed before the call returns.
 func (s *Service) AccessToken(ctx context.Context, chatID int64, slug string) (Connector, string, error) {
